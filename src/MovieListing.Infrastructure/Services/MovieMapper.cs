@@ -13,7 +13,15 @@ internal static class MovieMapper
             movie.Title = metadata.Title.Trim();
         }
 
-        movie.OriginalTitle = metadata.OriginalTitle;
+        if (!string.IsNullOrWhiteSpace(metadata.OriginalTitle))
+        {
+            movie.OriginalTitle = metadata.OriginalTitle;
+        }
+        else if (!MovieTitleFormatter.ContainsSinhala(movie.OriginalTitle))
+        {
+            movie.OriginalTitle = MovieTitleFormatter.ExtractSinhalaTitle(movie.FolderName, movie.VideoFileName)
+                ?? movie.OriginalTitle;
+        }
         movie.Year = metadata.Year;
         movie.Premiered = metadata.Premiered;
         movie.RuntimeMinutes = metadata.RuntimeMinutes;

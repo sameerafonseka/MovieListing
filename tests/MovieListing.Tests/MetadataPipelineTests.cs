@@ -566,6 +566,51 @@ public class MetadataPipelineTests
         Assert.Equal(MetadataState.NotFetched, movie.State);
     }
 
+    [Fact]
+    public async Task Sinhala_film_keeps_native_title_and_displays_bilingual_title()
+    {
+        const string folderName = "Visal Adare  - විසල් ආදරේ (2024)";
+        const string videoName = "Visal Adare  - විසල් ආදරේ (2024).mp4";
+        using var temp = new TempDirectory();
+        await using var app = await TestApp.CreateAsync(temp);
+        var folder = TestApp.CreateMovieFolder(app.LibraryDirectory, folderName, videoName);
+        await AddFolderAsync(app);
+        await ScanAsync(app);
+
+        Guid movieId;
+        using (var scope = app.Services.CreateScope())
+        {
+            var catalog = scope.ServiceProvider.GetRequiredService<IMovieCatalogService>();
+            var scanned = (await catalog.SearchAsync(new MovieQuery())).Items.Single();
+            movieId = scanned.Id;
+
+            // The English half of the folder name is used as the searchable title.
+            Assert.Equal("Visal Adare", scanned.Title);
+            Assert.Equal("විසල් ආදරේ", scanned.OriginalTitle);
+
+            var metadata = scope.ServiceProvider.GetRequiredService<IMovieMetadataService>();
+            var result = await metadata.FetchAsync(movieId, force: true);
+            Assert.Equal(FetchOutcome.Matched, result.Outcome);
+        }
+
+        var nfo = NfoDocument.ParseFile(Path.Combine(folder, "movie.nfo"));
+        Assert.NotNull(nfo);
+        Assert.Equal("Visal Adare", nfo!.Title);
+        Assert.Equal("විසල් ආදරේ", nfo.OriginalTitle);
+        Assert.Equal("Sinhala", nfo.Language);
+        Assert.Equal("Sri Lanka", nfo.Country);
+
+        using (var scope = app.Services.CreateScope())
+        {
+            var catalog = scope.ServiceProvider.GetRequiredService<IMovieCatalogService>();
+            var movie = await catalog.GetMovieAsync(movieId);
+            Assert.Equal("Sinhala", movie!.Language);
+            Assert.Equal("විසල් ආදරේ", movie.OriginalTitle);
+            Assert.Equal("Visal Adare - විසල් ආදරේ", MovieListing.Core.Utilities.MovieTitleFormatter.Format(movie));
+            await AssertFilterCount(catalog, new MovieQuery { Search = "විසල්" }, 1);
+        }
+    }
+
     private static async Task<TestApp> TestAppReopenAsync(TempDirectory temp, FakeOmdbClient omdb)
     {
         // Reuse the same fake OMDb instance but start with a completely empty catalog database and settings.

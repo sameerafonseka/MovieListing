@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using MovieListing.Core.Models;
 using MovieListing.Core.Parsing;
 using MovieListing.Core.Services;
+using MovieListing.Core.Utilities;
 using MovieListing.Infrastructure.Persistence;
 
 namespace MovieListing.Infrastructure.Services;
@@ -99,6 +100,7 @@ public sealed partial class LibraryScanner(
                         }
                     }
 
+                    ApplyNativeTitle(movie, folderName, mainVideo.Name);
                     movie.LastScannedUtc = scanStarted;
                     seen.Add(movie.Id);
                     updated++;
@@ -122,6 +124,7 @@ public sealed partial class LibraryScanner(
                     };
 
                     TryImportSidecar(movie, scanStarted, ref imported);
+                    ApplyNativeTitle(movie, folderName, mainVideo.Name);
                     db.Movies.Add(movie);
                     allMovies.Add(movie);
                     byPath[normalizedFolder] = movie;
@@ -152,6 +155,20 @@ public sealed partial class LibraryScanner(
             Imported = imported,
             FoldersScanned = foldersScanned
         };
+    }
+
+    private static void ApplyNativeTitle(Movie movie, string folderName, string videoFileName)
+    {
+        var nativeTitle = MovieTitleFormatter.ExtractSinhalaTitle(folderName, videoFileName);
+        if (nativeTitle is null)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(movie.OriginalTitle) || !MovieTitleFormatter.ContainsSinhala(movie.OriginalTitle))
+        {
+            movie.OriginalTitle = nativeTitle;
+        }
     }
 
     private void TryImportSidecar(Movie movie, DateTime now, ref int imported)

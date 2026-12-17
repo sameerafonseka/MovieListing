@@ -3,7 +3,7 @@
 <article class="movie-card @(Movie.State == MetadataState.Conflict ? "is-conflict" : string.Empty)">
     <a class="movie-card__link" href="@($"/movies/{Movie.Id:D}")" aria-label="@BuildAriaLabel()">
         <div class="movie-card__poster">
-            <PosterImage Src="@PosterSrc" Title="@Movie.Title"
+            <PosterImage Src="@PosterSrc" Title="@DisplayTitle"
                          Note="@(Movie.State == MetadataState.NotFetched ? "Awaiting details" : "No poster yet")" />
             <div class="movie-card__badges">
                 @if (Movie.ImdbRating is { } rating)
@@ -23,7 +23,7 @@
             }
         </div>
         <div class="movie-card__body">
-            <h3 class="movie-card__title">@Movie.Title</h3>
+            <h3 class="movie-card__title">@DisplayTitle</h3>
             <p class="movie-card__meta">
                 <span>@(Movie.Year?.ToString() ?? "Year unknown")</span>
                 @if (Movie.RuntimeMinutes is > 0)
@@ -44,6 +44,8 @@
 @code {
     [Parameter, EditorRequired] public Movie Movie { get; set; } = default!;
 
+    private string DisplayTitle => MovieTitleFormatter.Format(Movie);
+
     private string? PosterSrc => string.IsNullOrWhiteSpace(Movie.PosterFileName)
         ? null
         : PosterUrls.GetPosterUrl(Movie.Id, Movie.PosterFileName, Movie.MetadataFetchedUtc);
@@ -59,6 +61,6 @@
     {
         var year = Movie.Year?.ToString() ?? "year unknown";
         var state = Movie.State == MetadataState.Matched ? string.Empty : $", {UiFormat.StatusLabel(Movie.State)}";
-        return $"{Movie.Title}, {year}{state}";
+        return $"{DisplayTitle}, {year}{state}";
     }
 }

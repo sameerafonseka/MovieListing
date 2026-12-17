@@ -14,6 +14,9 @@ public class MovieNameParserTests
     [InlineData("Carolina Caroline (2025) [1080p] [BluRay] [5.1] [YTS.GG - YTS.BZ]", "Carolina.Caroline.2025.1080p.BluRay.x264.AAC5.1-[YTS.GG].mp4", "Carolina Caroline", 2025)]
     [InlineData("Blade Runner 2049 (2017)", "Blade.Runner.2049.2017.1080p.mkv", "Blade Runner 2049", 2017)]
     [InlineData("2001 A Space Odyssey (1968)", "2001.A.Space.Odyssey.1968.mkv", "2001 A Space Odyssey", 1968)]
+    [InlineData("Visal Adare  - විසල් ආදරේ (2024)", "Visal Adare  - විසල් ආදරේ (2024).mp4", "Visal Adare", 2024)]
+    [InlineData("Yaaluwoda Yaaluida - යාළුවෝද යාළුයිද (2023)", "Yaaluwoda Yaaluida - යාළුවෝද යාළුයිද (2023).mp4", "Yaaluwoda Yaaluida", 2023)]
+    [InlineData("විසල් ආදරේ (2024)", "විසල් ආදරේ (2024).mp4", "විසල් ආදරේ", 2024)]
     public void Parse_Uses_folder_name_and_year(string folder, string video, string expectedTitle, int expectedYear)
     {
         var parsed = MovieNameParser.Parse(folder, video);

@@ -116,12 +116,14 @@ internal sealed class FakeOmdbClient : IOmdbClient
     public const string BallerinaId = "tt1000001";
     public const string ExistingFilmId = "tt2000002";
     public const string PosterClashId = "tt3000003";
+    public const string SinhalaFilmId = "tt4000004";
 
     public Dictionary<string, List<OmdbSearchItem>> SearchResults { get; } = new(StringComparer.OrdinalIgnoreCase)
     {
         ["Ballerina"] = [new OmdbSearchItem("Ballerina", 2025, BallerinaId, "https://posters.test/ballerina.jpg")],
         ["Existing Film"] = [new OmdbSearchItem("Existing Film", 2024, ExistingFilmId, "https://posters.test/existing.jpg")],
-        ["Poster Clash"] = [new OmdbSearchItem("Poster Clash", 2023, PosterClashId, "https://posters.test/clash.jpg")]
+        ["Poster Clash"] = [new OmdbSearchItem("Poster Clash", 2023, PosterClashId, "https://posters.test/clash.jpg")],
+        ["Visal Adare"] = [new OmdbSearchItem("Visal Adare", 2024, SinhalaFilmId, "https://posters.test/visal.jpg")]
     };
 
     public int SearchCalls { get; private set; }
@@ -189,6 +191,23 @@ internal sealed class FakeOmdbClient : IOmdbClient
             PosterUrl = "https://posters.test/clash.jpg",
             ImdbRating = 7.8,
             ImdbVotes = 5000
+        },
+        [SinhalaFilmId] = new OmdbMovie
+        {
+            ImdbId = SinhalaFilmId,
+            Title = "Visal Adare",
+            Year = "2024",
+            Released = new DateOnly(2024, 5, 3),
+            RuntimeMinutes = 120,
+            Genres = ["Drama", "Romance"],
+            Director = "Wasawa Baduge",
+            Actors = "Sachin Liyanage, Dinakshie Priyasad",
+            Plot = "A Sinhala-language romance.",
+            Language = "Sinhala",
+            Country = "Sri Lanka",
+            PosterUrl = "https://posters.test/visal.jpg",
+            ImdbRating = 6.1,
+            ImdbVotes = 88
         }
     };
 

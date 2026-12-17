@@ -212,6 +212,14 @@ public sealed class MovieMetadataService(
         }
 
         var metadata = Map(detail);
+        // OMDb has no original-title field, so keep the Sinhala title from the folder name
+        // for NFO writers and the bilingual display title.
+        var sinhalaTitle = MovieTitleFormatter.ExtractSinhalaTitle(movie.FolderName, movie.VideoFileName);
+        if (!string.IsNullOrWhiteSpace(sinhalaTitle))
+        {
+            metadata.OriginalTitle = sinhalaTitle;
+        }
+
         var existingPoster = fileStore.ReadExistingPosterFileName(movie.FolderPath);
         var keepExistingPoster = state.PosterKeptExternal && existingPoster is not null;
 

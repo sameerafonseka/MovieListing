@@ -9,6 +9,7 @@ public class NfoDocumentTests
     private static MovieMetadata SampleMetadata() => new()
     {
         Title = "Ballerina & Co. <2025>",
+        OriginalTitle = "විසල් ආදරේ",
         Plot = "A plot with \"quotes\" & <tags>.",
         Year = 2025,
         Premiered = new DateOnly(2025, 6, 6),
@@ -20,6 +21,7 @@ public class NfoDocumentTests
         Writers = "Shay Hatten, Second Writer",
         Actors = "Ana de Armas, Keanu Reeves",
         Country = "United States, Spain",
+        Language = "English, Sinhala",
         ImdbId = "tt1000001",
         ImdbRating = 6.9,
         ImdbVotes = 42000
@@ -34,6 +36,7 @@ public class NfoDocumentTests
 
         Assert.Equal("movie", root.Name.LocalName);
         Assert.Equal("Ballerina & Co. <2025>", (string?)root.Element("title"));
+        Assert.Equal("විසල් ආදරේ", (string?)root.Element("originaltitle"));
         Assert.Equal("A plot with \"quotes\" & <tags>.", (string?)root.Element("plot"));
         Assert.Equal("2025-06-06", (string?)root.Element("premiered"));
         Assert.Equal("124", (string?)root.Element("runtime"));
@@ -51,6 +54,7 @@ public class NfoDocumentTests
         Assert.Equal(["Shay Hatten", "Second Writer"], root.Elements("credits").Select(e => e.Value).ToArray());
         Assert.Equal(["Ana de Armas", "Keanu Reeves"], root.Elements("actor").Select(e => e.Element("name")!.Value).ToArray());
         Assert.Equal(["United States", "Spain"], root.Elements("country").Select(e => e.Value).ToArray());
+        Assert.Equal(["English", "Sinhala"], root.Elements("language").Select(e => e.Value).ToArray());
         Assert.Equal("tt1000001", (string?)root.Element("uniqueid"));
         Assert.Equal("imdb", (string?)root.Element("uniqueid")!.Attribute("type"));
 
@@ -71,6 +75,7 @@ public class NfoDocumentTests
 
         Assert.NotNull(parsed);
         Assert.Equal("Ballerina & Co. <2025>", parsed!.Title);
+        Assert.Equal("විසල් ආදරේ", parsed.OriginalTitle);
         Assert.Equal(2025, parsed.Year);
         Assert.Equal(new DateOnly(2025, 6, 6), parsed.Premiered);
         Assert.Equal(124, parsed.RuntimeMinutes);
@@ -83,6 +88,7 @@ public class NfoDocumentTests
         Assert.Equal("Shay Hatten, Second Writer", parsed.Writers);
         Assert.Equal("Ana de Armas, Keanu Reeves", parsed.Actors);
         Assert.Equal("United States, Spain", parsed.Country);
+        Assert.Equal("English, Sinhala", parsed.Language);
     }
 
     [Fact]

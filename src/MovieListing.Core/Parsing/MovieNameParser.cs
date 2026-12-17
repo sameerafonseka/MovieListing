@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using MovieListing.Core.Utilities;
 
 namespace MovieListing.Core.Parsing;
 
@@ -89,9 +90,26 @@ public static partial class MovieNameParser
         }
 
         text = BracketGroupRegex().Replace(text, " ");
+        text = StripSinhalaSegment(text);
         text = WhitespaceRegex().Replace(text, " ");
         text = text.Trim().Trim('-', '–', '—', '(', '[').Trim();
         return text;
+    }
+
+    /// <summary>
+    /// Keeps the searchable English title when a folder carries both, e.g.
+    /// "Visal Adare - විසල් ආදරේ" becomes the English part only. A title that is entirely
+    /// Sinhala is left untouched.
+    /// </summary>
+    private static string StripSinhalaSegment(string text)
+    {
+        if (!MovieTitleFormatter.ContainsSinhala(text))
+        {
+            return text;
+        }
+
+        var stripped = SinhalaSegmentRegex().Replace(text, " ");
+        return stripped.Any(char.IsLetterOrDigit) ? stripped : text;
     }
 
     private static YearMatch? FindLastYear(string text)
@@ -135,4 +153,7 @@ public static partial class MovieNameParser
 
     [GeneratedRegex(@"-[A-Za-z0-9]+$")]
     private static partial Regex TrailingGroupRegex();
+
+    [GeneratedRegex(@"\s*[-–—|:]?\s*[\u0D80-\u0DFF]+(?:\s+[\u0D80-\u0DFF]+)*")]
+    private static partial Regex SinhalaSegmentRegex();
 }

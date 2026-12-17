@@ -76,6 +76,11 @@ public static class NfoDocument
             root.Add(new XElement("country", country));
         }
 
+        foreach (var language in SplitPeople(metadata.Language))
+        {
+            root.Add(new XElement("language", language));
+        }
+
         if (!string.IsNullOrWhiteSpace(metadata.ImdbId))
         {
             root.Add(new XElement("uniqueid",
@@ -160,7 +165,7 @@ public static class NfoDocument
                 .Where(e => e.Name.LocalName.Equals("actor", StringComparison.OrdinalIgnoreCase))
                 .Select(e => ChildValue(e, "name") ?? e.Value.Trim())
                 .Where(v => !string.IsNullOrWhiteSpace(v))),
-            Language = ChildValue(root, "language"),
+            Language = JoinChildren(root, "language"),
             Country = JoinChildren(root, "country"),
             ImdbId = ParseImdbId(root)
         };
