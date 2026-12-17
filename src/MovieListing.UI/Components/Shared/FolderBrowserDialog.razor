@@ -1,0 +1,188 @@
+@inject IFileSystemService FileSystem
+
+<div class="modal-layer" role="presentation" @onkeydown="OnKeyDown">
+    <div class="modal-backdrop" @onclick="Cancel"></div>
+    <section class="modal-card modal-card--wide modal-card--browser" role="dialog" aria-modal="true" aria-labelledby="folder-browser-title">
+        <header class="browser__header">
+            <div>
+                <h2 id="folder-browser-title" class="modal-card__title">@Title</h2>
+                <p class="modal-card__body">Pick the folder that contains your films. Subfolders are included automatically.</p>
+            </div>
+            <button type="button" class="icon-btn" aria-label="Close folder chooser" @onclick="Cancel" autofocus>
+                <Icon Name="x" />
+            </button>
+        </header>
+
+        <form class="browser__path" @onsubmit="GoToInputAsync" @onsubmit:preventDefault="true">
+            <span class="browser__path-icon"><Icon Name="folder" /></span>
+            <input type="text" class="input browser__path-input" @bind="_pathInput" placeholder="Type a folder path, for example D:\Films"
+                   aria-label="Folder path" spellcheck="false" autocomplete="off" />
+            <button type="submit" class="btn btn--ghost btn--compact" disabled="@_loading">Go</button>
+        </form>
+
+        @if (!string.IsNullOrWhiteSpace(_error))
+        {
+            <p class="inline-alert inline-alert--error" role="alert"><Icon Name="alert" />@_error</p>
+        }
+
+        @if (_result?.Drives.Count > 0)
+        {
+            <div class="browser__drives" aria-label="Drives">
+                @foreach (var drive in _result.Drives)
+                {
+                    <button type="button" class="chip @(IsOnDrive(drive) ? "is-selected" : string.Empty)" @onclick="() => GoToAsync(drive)">
+                        @drive.TrimEnd('\\')
+                    </button>
+                }
+            </div>
+        }
+
+        <div class="browser__current">
+            <span class="browser__current-label">@(_result?.CurrentPath is null ? "This PC" : "Current folder")</span>
+            <code>@(_result?.CurrentPath ?? "Choose a drive or type a path above.")</code>
+        </div>
+
+        <div class="browser__list" aria-label="Subfolders">
+            @if (_loading)
+            {
+                <div class="browser__empty"><span class="spinner spinner--dark" aria-hidden="true"></span> Reading folders…</div>
+            }
+            else if (_result?.CurrentPath is not null)
+            {
+                @if (_result.Directories.Count == 0)
+                {
+                    <div class="browser__empty">
+                        <Icon Name="folder" Size="22" />
+                        <span>No subfolders here. You can select this folder.</span>
+                    </div>
+                }
+                else
+                {
+                    @foreach (var dir in _result.Directories)
+                    {
+                        <button type="button" class="browser__row" @onclick="() => GoToAsync(dir.FullPath)">
+                            <Icon Name="folder" />
+                            <span>@dir.Name</span>
+                            <Icon Name="chevron-right" Size="16" />
+                        </button>
+                    }
+                }
+            }
+            else
+            {
+                <div class="browser__empty">
+                    <Icon Name="folder-open" Size="22" />
+                    <span>Pick a drive above to start browsing.</span>
+                </div>
+            }
+        </div>
+
+        <footer class="modal-card__actions modal-card__actions--split">
+            <button type="button" class="btn btn--ghost" @onclick="GoUpAsync" disabled="@(_loading || string.IsNullOrWhiteSpace(_result?.ParentPath))">
+                <Icon Name="arrow-left" Size="16" /> Up
+            </button>
+            <div class="modal-card__actions-right">
+                <button type="button" class="btn btn--ghost" @onclick="Cancel">Cancel</button>
+                <button type="button" class="btn btn--primary" @onclick="SelectCurrent" disabled="@(_loading || string.IsNullOrWhiteSpace(_result?.CurrentPath))">
+                    <Icon Name="check" Size="16" /> Select this folder
+                </button>
+            </div>
+        </footer>
+    </section>
+</div>
+
+@code {
+    [Parameter] public string? InitialPath { get; set; }
+    [Parameter] public string Title { get; set; } = "Choose a film folder";
+    [Parameter] public EventCallback<string> OnSelected { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    private FolderBrowseResult? _result;
+    private string? _pathInput;
+    private string? _error;
+    private bool _loading;
+    private int _requestId;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await BrowseAsync(InitialPath);
+    }
+
+    private async Task GoToInputAsync()
+    {
+        var path = _pathInput?.Trim().Trim('"');
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            _error = "Enter a folder path first.";
+            return;
+        }
+
+        await BrowseAsync(path);
+    }
+
+    private async Task GoToAsync(string path)
+    {
+        await BrowseAsync(path);
+    }
+
+    private async Task GoUpAsync()
+    {
+        if (!string.IsNullOrWhiteSpace(_result?.ParentPath))
+        {
+            await BrowseAsync(_result.ParentPath);
+        }
+    }
+
+    private async Task BrowseAsync(string? path)
+    {
+        var requestId = ++_requestId;
+        _loading = true;
+        _error = null;
+        StateHasChanged();
+
+        FolderBrowseResult result;
+        try
+        {
+            result = await FileSystem.BrowseAsync(path);
+        }
+        catch (Exception ex)
+        {
+            result = new FolderBrowseResult { Error = "That folder could not be read. " + ex.Message };
+        }
+
+        if (requestId != _requestId)
+        {
+            return;
+        }
+
+        _result = result;
+        _error = result.Error;
+        _pathInput = result.CurrentPath ?? (path is null ? string.Empty : path);
+        _loading = false;
+    }
+
+    private bool IsOnDrive(string drive)
+    {
+        var current = _result?.CurrentPath;
+        return !string.IsNullOrWhiteSpace(current) &&
+               current.StartsWith(drive.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private async Task SelectCurrent()
+    {
+        if (!string.IsNullOrWhiteSpace(_result?.CurrentPath))
+        {
+            await OnSelected.InvokeAsync(_result.CurrentPath);
+        }
+    }
+
+    private async Task Cancel() => await OnCancel.InvokeAsync();
+
+    private async Task OnKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key == "Escape")
+        {
+            await Cancel();
+        }
+    }
+}

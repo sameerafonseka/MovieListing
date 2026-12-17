@@ -1,0 +1,526 @@
+@page "/settings"
+@implements IDisposable
+@inject ILibraryFolderService Folders
+@inject IMovieCatalogService Catalog
+@inject ISettingsService AppSettings
+@inject ILibraryJobService Jobs
+@inject IOmdbClient Omdb
+@inject IFileSystemService FileSystem
+
+<PageTitle>Settings · MovieListing</PageTitle>
+
+<header class="page-head">
+    <div class="page-head__copy">
+        <h1>Settings</h1>
+        <p class="page-sub">Folders, OMDb access and how MovieListing writes to your film collection.</p>
+    </div>
+</header>
+
+@if (_loading)
+{
+    <div class="settings-loading" aria-hidden="true">
+        <div class="skeleton skeleton--line skeleton--wide"></div>
+        <div class="skeleton skeleton--line"></div>
+        <div class="skeleton skeleton--line skeleton--short"></div>
+    </div>
+}
+else
+{
+    <div class="settings-layout">
+        <section class="settings-section" aria-labelledby="folders-heading">
+            <div class="settings-section__intro">
+                <h2 id="folders-heading">Movie folders</h2>
+                <p>Each folder is scanned recursively for films. Everything inside <code>.movievault</code>, sample files and non-video files are ignored.</p>
+                <p>MovieListing expects one film per folder. Subfolders such as <code>Action</code> or <code>Thriller</code> are scanned automatically and never treated as genres.</p>
+            </div>
+            <div class="settings-section__body">
+                @if (_jobRunning)
+                {
+                    <p class="inline-alert inline-alert--info"><Icon Name="info" />Folder changes are paused while a library job is running.</p>
+                }
+
+                @if (!string.IsNullOrWhiteSpace(_folderMessage))
+                {
+                    <p class="inline-alert inline-alert--success" role="status"><Icon Name="check" />@_folderMessage</p>
+                }
+                @if (!string.IsNullOrWhiteSpace(_folderError))
+                {
+                    <p class="inline-alert inline-alert--error" role="alert"><Icon Name="alert" />@_folderError</p>
+                }
+
+                @if (_folders.Count == 0)
+                {
+                    <p class="settings-empty"><Icon Name="folder" Size="18" /> No film folders added yet. Add one below or browse for it.</p>
+                }
+                else
+                {
+                    <ul class="folder-list">
+                        @foreach (var folder in _folders)
+                        {
+                            <li class="folder-row">
+                                <span class="folder-row__icon"><Icon Name="folder" /></span>
+                                <div class="folder-row__info">
+                                    <code>@folder.Path</code>
+                                    <span>@(folder.LastScanUtc is null ? "Not scanned yet" : $"Last scanned {UiFormat.Date(folder.LastScanUtc)}")</span>
+                                </div>
+                                <button type="button" class="icon-btn icon-btn--danger" aria-label="Remove @folder.Path" title="Remove folder"
+                                        disabled="@_jobRunning" @onclick="() => _folderToRemove = folder">
+                                    <Icon Name="trash" Size="17" />
+                                </button>
+                            </li>
+                        }
+                    </ul>
+                }
+
+                <form class="folder-add" @onsubmit="AddFolderAsync" @onsubmit:preventDefault="true">
+                    <label class="field folder-add__field">
+                        <span>Folder path</span>
+                        <div class="input-with-icon">
+                            <Icon Name="folder" Size="17" />
+                            <input type="text" class="input" placeholder="D:\Films" autocomplete="off" spellcheck="false"
+                                   @bind="_folderInput" @bind:event="oninput" disabled="@_jobRunning" aria-label="Folder path to add" />
+                        </div>
+                    </label>
+                    <button type="button" class="btn btn--secondary folder-add__browse" @onclick="OpenFolderBrowser" disabled="@_jobRunning">
+                        <Icon Name="folder-open" Size="17" /> Browse…
+                    </button>
+                    <button type="submit" class="btn btn--primary folder-add__submit" disabled="@(_jobRunning || string.IsNullOrWhiteSpace(_folderInput))">
+                        <Icon Name="plus" Size="17" /> Add folder
+                    </button>
+                </form>
+
+                @if (SuggestedFolderAvailable)
+                {
+                    <p class="settings-suggestion">
+                        <Icon Name="info" Size="15" />
+                        <span>Found a film folder at <code>@AppSettings.DefaultLibraryPath</code>.</span>
+                        <button type="button" class="text-btn" @onclick="UseSuggestedFolder">Use this path</button>
+                    </p>
+                }
+
+                <p class="settings-footnote">Removing a folder only drops it from MovieListing. Film files, <code>movie.nfo</code>, posters and backups inside the folder are never deleted.</p>
+            </div>
+        </section>
+
+        <section class="settings-section" aria-labelledby="omdb-heading">
+            <div class="settings-section__intro">
+                <h2 id="omdb-heading">OMDb API key</h2>
+                <p>OMDb supplies IMDb ratings and votes, US parental ratings, plot, cast, runtime and poster images.</p>
+                <p>The key stays on this PC. It is encrypted for your Windows account and never written into film folders or sent to the browser after saving.</p>
+                <p><a class="inline-link" href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener noreferrer">Get a free OMDb key <Icon Name="external" Size="14" /></a></p>
+            </div>
+            <div class="settings-section__body">
+                <div class="key-status-row">
+                    <span class="status-pill @(_keyState.HasKey ? "is-ok" : "is-off")">
+                        <span class="status-pill__dot" aria-hidden="true"></span>
+                        @(_keyState.HasKey ? "Key saved" : "No key saved")
+                    </span>
+                    @if (_keyState.HasKey)
+                    {
+                        <span class="key-status-row__masked">Saved key: <code>@_keyState.MaskedKey</code></span>
+                    }
+                </div>
+
+                @if (!string.IsNullOrWhiteSpace(_keyMessage))
+                {
+                    <p class="inline-alert inline-alert--success" role="status"><Icon Name="check" />@_keyMessage</p>
+                }
+                @if (!string.IsNullOrWhiteSpace(_keyError))
+                {
+                    <p class="inline-alert inline-alert--error" role="alert"><Icon Name="alert" />@_keyError</p>
+                }
+                @if (!string.IsNullOrWhiteSpace(_testMessage))
+                {
+                    <p class="inline-alert @(_testSuccess ? "inline-alert--success" : "inline-alert--error")" role="status">
+                        <Icon Name="@(_testSuccess ? "check" : "alert")" />@_testMessage
+                    </p>
+                }
+
+                <form class="key-form" @onsubmit="SaveKeyAsync" @onsubmit:preventDefault="true">
+                    <label class="field">
+                        <span>@(_keyState.HasKey ? "Replace key" : "API key")</span>
+                        <div class="input-with-icon input-with-icon--action">
+                            <Icon Name="key" Size="17" />
+                            <input type="@(_showKey ? "text" : "password")" class="input key-form__input" autocomplete="off" spellcheck="false"
+                                   placeholder="@(_keyState.HasKey ? "Type a new key to replace the saved one" : "Paste your OMDb API key")"
+                                   @bind="_apiKeyDraft" @bind:event="oninput" aria-label="OMDb API key" />
+                            <button type="button" class="input-action" aria-label="@(_showKey ? "Hide API key" : "Show API key")" @onclick="() => _showKey = !_showKey">
+                                <Icon Name="@(_showKey ? "eye-off" : "eye")" Size="17" />
+                            </button>
+                        </div>
+                    </label>
+
+                    <div class="key-form__actions">
+                        <button type="submit" class="btn btn--primary" disabled="@_keyBusy">
+                            @if (_savingKey)
+                            {
+                                <span class="spinner" aria-hidden="true"></span>
+                            }
+                            <span>Save key</span>
+                        </button>
+                        <button type="button" class="btn btn--secondary" @onclick="TestKeyAsync" disabled="@_keyBusy">
+                            @if (_testingKey)
+                            {
+                                <span class="spinner spinner--dark" aria-hidden="true"></span>
+                            }
+                            <span>@(_testingKey ? "Testing…" : "Test key")</span>
+                        </button>
+                        @if (_keyState.HasKey)
+                        {
+                            <button type="button" class="btn btn--ghost key-form__remove" @onclick="() => _confirmRemoveKey = true" disabled="@_keyBusy">
+                                Remove key
+                            </button>
+                        }
+                    </div>
+                </form>
+
+                <p class="settings-footnote">Testing uses a single OMDb request. One film fetch uses two requests: one to search and one for full details.</p>
+            </div>
+        </section>
+
+        <section class="settings-section" aria-labelledby="storage-heading">
+            <div class="settings-section__intro">
+                <h2 id="storage-heading">What gets saved</h2>
+                <p>Metadata is stored in the Kodi NFO format read by Jellyfin and Plex's NFO agent, with standard poster names both recognise.</p>
+                <p>MovieListing only replaces files it created and still recognises. Any other <code>movie.nfo</code> or <code>poster.jpg</code> is left untouched until you choose to back it up and replace it.</p>
+            </div>
+            <div class="settings-section__body">
+                <pre class="file-tree" aria-label="Files written inside a film folder"><code>Ballerina (2025) [1080p] [BluRay] [5.1] [YTS.MX]\
+  Ballerina.2025.1080p.BluRay.x264.AAC5.1-[YTS.MX].mp4   <span class="file-tree__comment">your film, untouched</span>
+  movie.nfo                                            <span class="file-tree__comment">title, plot, cast, IMDb score, MPAA</span>
+  poster.jpg                                           <span class="file-tree__comment">poster artwork</span>
+  .movievault\
+    movie.json                                         <span class="file-tree__comment">ownership, backups, app state</span>
+    backups\                                           <span class="file-tree__comment">your old files, if you replace them</span></code></pre>
+
+                <div class="compat-grid">
+                    <div class="compat-item">
+                        <span class="compat-item__logo compat-item__logo--jf">Jf</span>
+                        <div>
+                            <h3>Jellyfin</h3>
+                            <p>Add the film folder as a Movies library. Jellyfin reads <code>movie.nfo</code> and <code>poster.jpg</code> automatically; local metadata takes priority.</p>
+                        </div>
+                    </div>
+                    <div class="compat-item">
+                        <span class="compat-item__logo compat-item__logo--plex">P</span>
+                        <div>
+                            <h3>Plex</h3>
+                            <p>Set the library's agent to <strong>Plex NFO Movie</strong> (Plex Media Server 1.43.1 or newer) and enable local assets. The standard Plex Movie agent uses the poster but ignores NFO text.</p>
+                        </div>
+                    </div>
+                </div>
+
+                <ul class="settings-rules">
+                    <li><Icon Name="check" Size="16" /><span><strong>Generic format:</strong> NFO is UTF-8 XML with IMDb IDs, ratings, genre, director, cast and MPAA rating. No custom MovieListing tags are needed for other apps to read it.</span></li>
+                    <li><Icon Name="check" Size="16" /><span><strong>Ownership checks:</strong> files are hashed when saved. If you edit one outside MovieListing, it is treated as yours and won't be overwritten.</span></li>
+                    <li><Icon Name="check" Size="16" /><span><strong>Safe writes:</strong> every file is written to a temporary file first and then moved into place.</span></li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="settings-section" aria-labelledby="data-heading">
+            <div class="settings-section__intro">
+                <h2 id="data-heading">This PC</h2>
+                <p>The searchable catalog is only an index. If it is lost, scanning the film folders restores titles, metadata and posters from the files already saved there.</p>
+            </div>
+            <div class="settings-section__body">
+                <dl class="data-paths">
+                    <div><dt>App data</dt><dd><code>@AppSettings.AppDataDirectory</code></dd></div>
+                    <div><dt>Catalog index</dt><dd><code>@AppSettings.DatabasePath</code></dd></div>
+                </dl>
+                <div class="data-actions">
+                    <button type="button" class="btn btn--secondary" @onclick="OpenAppDataAsync"><Icon Name="folder-open" Size="17" /> Open app data folder</button>
+                </div>
+                <p class="settings-footnote">Local only. MovieListing listens on this PC's loopback address and has no accounts or network sharing.</p>
+            </div>
+        </section>
+    </div>
+}
+
+@if (_browserOpen)
+{
+    <FolderBrowserDialog InitialPath="@BrowserStartPath" Title="Choose a film folder" OnSelected="OnFolderSelected" OnCancel="() => _browserOpen = false" />
+}
+
+@if (_folderToRemove is not null)
+{
+    <ConfirmDialog Title="Remove this folder from MovieListing?"
+                   Body="@($"'{_folderToRemove.Path}' and its files stay exactly where they are. Only MovieListing's index entries for this folder are removed. Re-adding it later restores metadata from saved NFOs.")"
+                   ConfirmLabel="@(_removeBusy ? "Removing…" : "Remove folder")" Danger="true" IsBusy="_removeBusy"
+                   OnConfirm="ConfirmRemoveFolderAsync" OnCancel="() => _folderToRemove = null" />
+}
+
+@if (_confirmRemoveKey)
+{
+    <ConfirmDialog Title="Remove the OMDb API key?"
+                   Body="Film details can't be fetched until another key is added. Metadata and posters already saved in your folders stay as they are."
+                   ConfirmLabel="@(_clearingKey ? "Removing…" : "Remove key")" Danger="true" IsBusy="_clearingKey"
+                   OnConfirm="ConfirmRemoveKeyAsync" OnCancel="() => _confirmRemoveKey = false" />
+}
+
+@code {
+    private IReadOnlyList<LibraryFolder> _folders = [];
+    private OmdbKeyState _keyState = new(false, null);
+    private bool _loading = true;
+    private bool _jobRunning;
+    private bool _disposed;
+
+    private string _folderInput = string.Empty;
+    private string? _folderError;
+    private string? _folderMessage;
+    private bool _browserOpen;
+    private LibraryFolder? _folderToRemove;
+    private bool _removeBusy;
+
+    private string _apiKeyDraft = string.Empty;
+    private bool _showKey;
+    private bool _savingKey;
+    private bool _testingKey;
+    private bool _clearingKey;
+    private string? _keyMessage;
+    private string? _keyError;
+    private string? _testMessage;
+    private bool _testSuccess;
+    private bool _confirmRemoveKey;
+
+    private bool _keyBusy => _savingKey || _testingKey || _clearingKey;
+
+    private bool SuggestedFolderAvailable =>
+        !string.IsNullOrWhiteSpace(AppSettings.DefaultLibraryPath) &&
+        Directory.Exists(AppSettings.DefaultLibraryPath) &&
+        !_folders.Any(f => string.Equals(Path.TrimEndingDirectorySeparator(f.Path), Path.TrimEndingDirectorySeparator(AppSettings.DefaultLibraryPath), StringComparison.OrdinalIgnoreCase));
+
+    private string? BrowserStartPath
+    {
+        get
+        {
+            var typed = _folderInput.Trim().Trim('"');
+            if (typed.Length > 0 && Directory.Exists(typed)) return typed;
+            if (_folders.Count > 0 && Directory.Exists(_folders[0].Path)) return _folders[0].Path;
+            if (!string.IsNullOrWhiteSpace(AppSettings.DefaultLibraryPath) && Directory.Exists(AppSettings.DefaultLibraryPath)) return AppSettings.DefaultLibraryPath;
+            return null;
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        Jobs.Changed += OnJobChanged;
+        _jobRunning = Jobs.Current.IsRunning;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        try
+        {
+            var foldersTask = Folders.GetFoldersAsync();
+            var keyTask = AppSettings.GetOmdbKeyStateAsync();
+            await Task.WhenAll(foldersTask, keyTask);
+            _folders = await foldersTask;
+            _keyState = await keyTask;
+        }
+        catch (Exception ex)
+        {
+            _folderError = "Settings could not be loaded. " + ex.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private void OnJobChanged()
+    {
+        _ = InvokeAsync(async () =>
+        {
+            if (_disposed) return;
+            var wasRunning = _jobRunning;
+            _jobRunning = Jobs.Current.IsRunning;
+            if (wasRunning && !_jobRunning)
+            {
+                _folders = await Folders.GetFoldersAsync();
+            }
+
+            StateHasChanged();
+        });
+    }
+
+    private void UseSuggestedFolder()
+    {
+        if (!string.IsNullOrWhiteSpace(AppSettings.DefaultLibraryPath))
+        {
+            _folderInput = AppSettings.DefaultLibraryPath;
+            _folderError = null;
+        }
+    }
+
+    private void OpenFolderBrowser()
+    {
+        _folderError = null;
+        _browserOpen = true;
+    }
+
+    private async Task OnFolderSelected(string path)
+    {
+        _browserOpen = false;
+        _folderInput = path;
+        await AddFolderAsync();
+    }
+
+    private async Task AddFolderAsync()
+    {
+        if (_jobRunning) return;
+        _folderError = null;
+        _folderMessage = null;
+        if (string.IsNullOrWhiteSpace(_folderInput))
+        {
+            _folderError = "Enter a folder path or browse for it.";
+            return;
+        }
+
+        try
+        {
+            var added = await Folders.AddFolderAsync(_folderInput);
+            _folderInput = string.Empty;
+            _folders = await Folders.GetFoldersAsync();
+            _folderMessage = $"Added {added.Path}. Run Scan & fetch info from the Library to index it.";
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            _folderError = ex.Message;
+        }
+    }
+
+    private async Task ConfirmRemoveFolderAsync()
+    {
+        if (_folderToRemove is null || _removeBusy) return;
+        _removeBusy = true;
+        _folderError = null;
+        _folderMessage = null;
+        try
+        {
+            var removedPath = _folderToRemove.Path;
+            await Folders.RemoveFolderAsync(_folderToRemove.Id);
+            _folders = await Folders.GetFoldersAsync();
+            _folderMessage = $"Removed {removedPath} from MovieListing. Its files were not changed.";
+            _folderToRemove = null;
+        }
+        catch (Exception ex)
+        {
+            _folderError = "The folder could not be removed. " + ex.Message;
+        }
+        finally
+        {
+            _removeBusy = false;
+        }
+    }
+
+    private async Task SaveKeyAsync()
+    {
+        if (_keyBusy) return;
+        _keyError = null;
+        _keyMessage = null;
+        _testMessage = null;
+        var key = _apiKeyDraft.Trim();
+        if (key.Length == 0)
+        {
+            _keyError = _keyState.HasKey ? "Type a new key first, or use Remove key to clear the saved one." : "Enter your OMDb API key.";
+            return;
+        }
+
+        _savingKey = true;
+        try
+        {
+            await AppSettings.SaveOmdbApiKeyAsync(key);
+            _apiKeyDraft = string.Empty;
+            _showKey = false;
+            _keyState = await AppSettings.GetOmdbKeyStateAsync();
+            _keyMessage = "API key saved and encrypted for your Windows account.";
+        }
+        catch (Exception ex)
+        {
+            _keyError = "The key could not be saved. " + ex.Message;
+        }
+        finally
+        {
+            _savingKey = false;
+        }
+    }
+
+    private async Task TestKeyAsync()
+    {
+        if (_keyBusy) return;
+        _keyError = null;
+        _keyMessage = null;
+        _testMessage = null;
+
+        var key = _apiKeyDraft.Trim();
+        if (key.Length == 0)
+        {
+            key = (await AppSettings.GetOmdbApiKeyAsync()) ?? string.Empty;
+        }
+
+        if (key.Length == 0)
+        {
+            _keyError = "Enter an OMDb API key before testing.";
+            return;
+        }
+
+        _testingKey = true;
+        try
+        {
+            var result = await Omdb.TestApiKeyAsync(key);
+            _testSuccess = result.Success;
+            _testMessage = result.Success ? "Connection works. " + result.Message : result.Message;
+        }
+        catch (Exception ex)
+        {
+            _testSuccess = false;
+            _testMessage = "The key could not be tested. " + ex.Message;
+        }
+        finally
+        {
+            _testingKey = false;
+        }
+    }
+
+    private async Task ConfirmRemoveKeyAsync()
+    {
+        if (_clearingKey) return;
+        _clearingKey = true;
+        _keyError = null;
+        _keyMessage = null;
+        _testMessage = null;
+        try
+        {
+            await AppSettings.SaveOmdbApiKeyAsync(null);
+            _apiKeyDraft = string.Empty;
+            _keyState = await AppSettings.GetOmdbKeyStateAsync();
+            _confirmRemoveKey = false;
+            _keyMessage = "The OMDb API key was removed from this PC.";
+        }
+        catch (Exception ex)
+        {
+            _keyError = "The key could not be removed. " + ex.Message;
+        }
+        finally
+        {
+            _clearingKey = false;
+        }
+    }
+
+    private async Task OpenAppDataAsync()
+    {
+        var opened = await FileSystem.OpenFolderInExplorerAsync(AppSettings.AppDataDirectory);
+        if (!opened)
+        {
+            _folderError = "Explorer could not open the app data folder.";
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Jobs.Changed -= OnJobChanged;
+    }
+}

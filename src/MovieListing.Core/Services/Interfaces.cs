@@ -1,0 +1,63 @@
+using MovieListing.Core.Models;
+
+namespace MovieListing.Core.Services;
+
+public interface ISettingsService
+{
+    string AppDataDirectory { get; }
+    string DatabasePath { get; }
+    string? DefaultLibraryPath { get; }
+
+    Task<OmdbKeyState> GetOmdbKeyStateAsync(CancellationToken ct = default);
+    Task<string?> GetOmdbApiKeyAsync(CancellationToken ct = default);
+    Task SaveOmdbApiKeyAsync(string? apiKey, CancellationToken ct = default);
+}
+
+public interface ILibraryFolderService
+{
+    Task<IReadOnlyList<LibraryFolder>> GetFoldersAsync(CancellationToken ct = default);
+    Task<LibraryFolder> AddFolderAsync(string path, CancellationToken ct = default);
+    Task RemoveFolderAsync(Guid folderId, CancellationToken ct = default);
+}
+
+public interface IMovieCatalogService
+{
+    Task<MovieListResult> SearchAsync(MovieQuery query, CancellationToken ct = default);
+    Task<Movie?> GetMovieAsync(Guid id, CancellationToken ct = default);
+    Task<LibraryStats> GetStatsAsync(CancellationToken ct = default);
+    Task<IReadOnlyList<string>> GetGenresAsync(CancellationToken ct = default);
+}
+
+public interface IOmdbClient
+{
+    Task<IReadOnlyList<OmdbSearchItem>> SearchAsync(string apiKey, string title, int? year, CancellationToken ct = default);
+    Task<OmdbMovie> GetByImdbIdAsync(string apiKey, string imdbId, CancellationToken ct = default);
+    Task<OmdbTestResult> TestApiKeyAsync(string apiKey, CancellationToken ct = default);
+}
+
+public interface IMovieMetadataService
+{
+    Task<MetadataApplyResult> FetchAsync(Guid movieId, bool force, string? imdbIdOverride = null, CancellationToken ct = default);
+    Task<IReadOnlyList<MovieCandidate>> SearchAsync(string query, int? year, CancellationToken ct = default);
+    Task<MetadataApplyResult> ResolveConflictAsync(Guid movieId, ConflictAction action, CancellationToken ct = default);
+}
+
+public interface ILibraryJobService
+{
+    LibraryJobSnapshot Current { get; }
+    event Action? Changed;
+    Task<bool> StartAsync(LibraryJobRequest request);
+    void Cancel();
+}
+
+public interface IFileSystemService
+{
+    Task<FolderBrowseResult> BrowseAsync(string? path, CancellationToken ct = default);
+    Task<bool> OpenFolderInExplorerAsync(string folderPath);
+}
+
+/// <summary>Host-specific URL for poster images. The web host streams through a local endpoint; a hybrid host can use its own image route.</summary>
+public interface IPosterUrlProvider
+{
+    string GetPosterUrl(Guid movieId, string posterFileName, DateTime? version);
+}

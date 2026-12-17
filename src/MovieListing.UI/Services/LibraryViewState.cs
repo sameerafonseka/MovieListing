@@ -1,0 +1,64 @@
+using MovieListing.Core.Models;
+
+namespace MovieListing.UI.Services;
+
+/// <summary>
+/// Filter and sort state shared by the library page. Registered per host scope (circuit in Blazor Server,
+/// singleton in a future MAUI Blazor Hybrid host) so returning from a film keeps the current view.
+/// </summary>
+public sealed class LibraryViewState
+{
+    public const int DefaultPageSize = 60;
+
+    public string Search { get; set; } = string.Empty;
+    public double? MinImdbRating { get; set; }
+    public HashSet<ParentalRating> ParentalRatings { get; } = [];
+    public HashSet<string> Genres { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public int? YearFrom { get; set; }
+    public int? YearTo { get; set; }
+    public int? MaxRuntimeMinutes { get; set; }
+    public bool ConflictsOnly { get; set; }
+    public MovieSort Sort { get; set; } = MovieSort.Title;
+
+    public int PageSize { get; set; } = DefaultPageSize;
+
+    public int DrawerFilterCount =>
+        (MinImdbRating.HasValue ? 1 : 0) +
+        ParentalRatings.Count +
+        Genres.Count +
+        (YearFrom.HasValue || YearTo.HasValue ? 1 : 0) +
+        (MaxRuntimeMinutes.HasValue ? 1 : 0);
+
+    public bool HasAnyFilter =>
+        DrawerFilterCount > 0 || ConflictsOnly || !string.IsNullOrWhiteSpace(Search);
+
+    public MovieQuery BuildQuery()
+    {
+        return new MovieQuery
+        {
+            Search = string.IsNullOrWhiteSpace(Search) ? null : Search.Trim(),
+            MinImdbRating = MinImdbRating,
+            ParentalRatings = ParentalRatings.ToList(),
+            Genres = Genres.ToList(),
+            YearFrom = YearFrom,
+            YearTo = YearTo,
+            MaxRuntimeMinutes = MaxRuntimeMinutes,
+            ConflictsOnly = ConflictsOnly,
+            Sort = Sort,
+            Take = PageSize
+        };
+    }
+
+    public void ClearFilters()
+    {
+        Search = string.Empty;
+        MinImdbRating = null;
+        ParentalRatings.Clear();
+        Genres.Clear();
+        YearFrom = null;
+        YearTo = null;
+        MaxRuntimeMinutes = null;
+        ConflictsOnly = false;
+        PageSize = DefaultPageSize;
+    }
+}

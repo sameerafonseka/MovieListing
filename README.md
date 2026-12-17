@@ -1,0 +1,120 @@
+# MovieListing
+
+A local-only film catalog for Windows, built with Blazor Server and .NET 10. Point it at a folder of films, fetch details from OMDb, and browse a poster library with IMDb, parental-rating and other filters. Metadata is saved in a generic format that Jellyfin, Plex and Kodi can read.
+
+## What it does
+
+- Configure one or more film folders. Subfolders are scanned recursively; one film per folder is expected.
+- **Scan & fetch info** finds films, matches them on OMDb and saves:
+  - `movie.nfo` — Kodi NFO XML with title, plot, year, runtime, MPAA rating, IMDb rating/votes, genres, director, writers, cast, country and IMDb ID.
+  - `poster.jpg` (or `poster.png`) — the poster image.
+  - `.movievault/movie.json` — MovieListing's own state: provider, timestamps, ownership hashes and backups.
+- Filter by minimum IMDb rating, one or more US parental ratings (or Not rated / Unknown), genre, release year range and maximum runtime.
+- Search by title, actor or director. Sort by title, IMDb rating, year, recently added or runtime.
+- Review uncertain matches instead of silently attaching the wrong film. **Fix match** searches OMDb manually.
+- Existing `movie.nfo` or `poster.jpg` files are never overwritten silently. Choose **Use existing files** or **Back up & fetch from OMDb**; backups go to `.movievault/backups/<timestamp>/`.
+- Refresh or re-fetch individual films from the detail page.
+
+## Requirements
+
+- Windows 10 or 11
+- [.NET 10 SDK](https://dotnet.microsoft.com/download) (the project also builds with a newer SDK that can target .NET 10)
+- An OMDb API key: <https://www.omdbapi.com/apikey.aspx>
+
+No streaming or playback is included. The app listens only on `http://127.0.0.1:5187` and has no accounts or network sharing.
+
+## Run
+
+```powershell
+dotnet run --project src\MovieListing.Server
+```
+
+Then open <http://127.0.0.1:5187>.
+
+On first launch:
+
+1. Open **Settings**, add your film folder (for example `D:\Films`), or use the suggested folder shown for this PC (`D:\Films` by default in `appsettings.json`).
+2. Paste your OMDb API key and select **Test key**, then **Save key**.
+3. Return to **Library** and select **Scan & fetch info**.
+
+## Jellyfin and Plex
+
+The files written to each film folder are deliberately standard:
+
+| File | Purpose |
+| --- | --- |
+| `movie.nfo` | Kodi-format movie metadata. Local artwork is intentionally not referenced by path or URL. |
+| `poster.jpg` / `poster.png` | Poster artwork picked up by both Jellyfin and Plex. |
+| `.movievault/movie.json` | MovieListing-only ownership and state. Other servers ignore this folder. |
+
+- **Jellyfin:** Add the film folder as a **Movies** library. Jellyfin reads local NFO metadata and `poster.jpg` automatically; local metadata has priority.
+- **Plex:** Requires Plex Media Server **1.43.1 or newer**. Edit the Movies library and choose **Plex NFO Movie** as its agent, and enable local assets. The standard Plex Movie agent uses the local poster but ignores NFO text.
+
+MovieListing handles existing files safely:
+
+- It only replaces files it wrote itself and that still match the recorded SHA-256 hash.
+- A pre-existing `movie.nfo` or `poster.jpg` causes a **Needs a file decision** state before an OMDb fetch.
+- **Back up & fetch from OMDb** moves those files to `.movievault/backups/<timestamp>/` first. Nothing is deleted.
+- **Use existing files** keeps them untouched, imports what the existing NFO contains, and fetches a poster if one is missing.
+- Editing an owned file outside MovieListing makes it user-owned again, so the next refresh asks before replacing it.
+
+One film per folder is required. Category folders such as `D:\Films\Action` are just part of the path; genres come from OMDb, not folder names.
+
+## Configuration
+
+`src/MovieListing.Server/appsettings.json`:
+
+```json
+{
+  "Urls": "http://127.0.0.1:5187",
+  "MovieListing": {
+    "DefaultLibraryPath": "D:\\Films",
+    "OmdbBaseUrl": "https://www.omdbapi.com/"
+  }
+}
+```
+
+Settings can also be supplied with environment variables using double underscores, for example:
+
+```powershell
+$env:MovieListing__AppDataDirectory = 'D:\Somewhere\MovieListingData'
+$env:MovieListing__DefaultLibraryPath = 'E:\Movies'
+```
+
+- **App data** defaults to `%LOCALAPPDATA%\MovieListing` and holds `catalog.db` (the SQLite index) and `settings.json` (the encrypted OMDb key).
+- The API key is encrypted with Windows DPAPI for the current Windows user.
+- Library folders and the catalog index can be rebuilt from the files saved in film folders.
+
+## Project layout
+
+```text
+src/
+  MovieListing.Core/            Domain models, parser, matcher-independent contracts, UI-agnostic interfaces
+  MovieListing.Infrastructure/  SQLite/EF Core, scanner, OMDb client, NFO writer/reader, file ownership, job runner
+  MovieListing.UI/              Razor Class Library: pages, shared components, styles, local fonts
+  MovieListing.Server/          Blazor Web App host, poster endpoint, local settings
+tests/
+  MovieListing.Tests/           Parser, matcher, NFO, file ownership and metadata pipeline tests
+```
+
+The UI and core services are kept separate from the web host so a future .NET MAUI Blazor Hybrid Windows app can reference `MovieListing.UI` and register the same services. Host-specific pieces are abstracted:
+
+- `IPosterUrlProvider` — web host streams `/posters/{id}`; a hybrid host can return a local file URL/provider.
+- `IFileSystemService` — folder browsing and opening Explorer.
+- `LibraryViewState` — scoped per browser circuit today; singleton in a desktop host.
+- `ISettingsService` / `MovieListingOptions` — app data paths can be redirected by any host.
+
+## Tests
+
+```powershell
+dotnet test
+```
+
+The pipeline tests use temporary film folders, a fake OMDb client and an in-memory poster server. They never touch `D:\Films`.
+
+## Notes and limits
+
+- OMDb is queried over the network only for searches, details and poster downloads. An invalid or missing key is reported in Settings and in the scan summary.
+- OMDb supplies one poster per film. No backdrop/fanart is saved in the first version.
+- Folder availability is checked on every scan. An unavailable drive keeps its previous index entries instead of deleting them.
+- Removing a library folder from Settings removes only MovieListing's index entries; files in the folder, including `.movievault`, stay on disk.

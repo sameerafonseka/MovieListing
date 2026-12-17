@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/MovieListing.Core/MovieListing.Core.csproj" />
+    <Project Path="src/MovieListing.Infrastructure/MovieListing.Infrastructure.csproj" />
+    <Project Path="src/MovieListing.UI/MovieListing.UI.csproj" />
+    <Project Path="src/MovieListing.Server/MovieListing.Server.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/MovieListing.Tests/MovieListing.Tests.csproj" />
+  </Folder>
+</Solution>

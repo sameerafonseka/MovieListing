@@ -1,0 +1,260 @@
+<div class="drawer-layer" role="presentation" @onkeydown="OnKeyDown">
+    <div class="drawer-backdrop" @onclick="Close"></div>
+    <aside class="filter-drawer" role="dialog" aria-modal="true" aria-labelledby="filter-drawer-title">
+        <header class="filter-drawer__header">
+            <div>
+                <h2 id="filter-drawer-title">Filters</h2>
+                <p>Narrow the shelf. Nothing changes until you apply.</p>
+            </div>
+            <button type="button" class="icon-btn" aria-label="Close filters" @onclick="Close" autofocus>
+                <Icon Name="x" />
+            </button>
+        </header>
+
+        <div class="filter-drawer__body">
+            @if (!string.IsNullOrWhiteSpace(_error))
+            {
+                <p class="inline-alert inline-alert--error" role="alert"><Icon Name="alert" />@_error</p>
+            }
+
+            <fieldset class="filter-group">
+                <legend>IMDb rating</legend>
+                <p class="filter-group__hint">Show films rated at least this high.</p>
+                <div class="chip-wrap">
+                    @foreach (var preset in RatingPresets)
+                    {
+                        <button type="button" class="chip @(Nullable.Equals(_minRating, preset.Value) ? "is-selected" : string.Empty)"
+                                aria-pressed="@(Nullable.Equals(_minRating, preset.Value) ? "true" : "false")"
+                                @onclick="() => _minRating = preset.Value">
+                            @preset.Label
+                        </button>
+                    }
+                </div>
+            </fieldset>
+
+            <fieldset class="filter-group">
+                <legend>Parental rating</legend>
+                <p class="filter-group__hint">US film and TV ratings from OMDb. Select several to include any of them; leave all unselected to include everything.</p>
+
+                <div class="filter-sublabel">Film</div>
+                <div class="chip-wrap">
+                    @foreach (var rating in FilmRatings)
+                    {
+                        <button type="button" class="chip @(_parentals.Contains(rating) ? "is-selected" : string.Empty)"
+                                aria-pressed="@(_parentals.Contains(rating) ? "true" : "false")"
+                                @onclick="() => ToggleParental(rating)">
+                            @rating.ToDisplayName()
+                        </button>
+                    }
+                </div>
+
+                <div class="filter-sublabel">Television</div>
+                <div class="chip-wrap">
+                    @foreach (var rating in TvRatings)
+                    {
+                        <button type="button" class="chip @(_parentals.Contains(rating) ? "is-selected" : string.Empty)"
+                                aria-pressed="@(_parentals.Contains(rating) ? "true" : "false")"
+                                @onclick="() => ToggleParental(rating)">
+                            @rating.ToDisplayName()
+                        </button>
+                    }
+                </div>
+
+                <div class="filter-sublabel">Other</div>
+                <div class="chip-wrap">
+                    @foreach (var rating in OtherRatings)
+                    {
+                        <button type="button" class="chip @(_parentals.Contains(rating) ? "is-selected" : string.Empty)"
+                                aria-pressed="@(_parentals.Contains(rating) ? "true" : "false")"
+                                @onclick="() => ToggleParental(rating)">
+                            @(rating == ParentalRating.Unrated ? "Not rated" : "Unknown")
+                        </button>
+                    }
+                </div>
+            </fieldset>
+
+            <fieldset class="filter-group">
+                <legend>Genre</legend>
+                @if (GenreOptions.Count == 0)
+                {
+                    <p class="filter-group__hint">Genres appear here after film details have been fetched.</p>
+                }
+                else
+                {
+                    <p class="filter-group__hint">Films matching any selected genre are shown.</p>
+                    <div class="chip-wrap">
+                        @foreach (var genre in GenreOptions)
+                        {
+                            <button type="button" class="chip @(_genres.Contains(genre) ? "is-selected" : string.Empty)"
+                                    aria-pressed="@(_genres.Contains(genre) ? "true" : "false")"
+                                    @onclick="() => ToggleGenre(genre)">
+                                @genre
+                            </button>
+                        }
+                    </div>
+                }
+            </fieldset>
+
+            <fieldset class="filter-group">
+                <legend>Year and length</legend>
+                <div class="filter-grid">
+                    <label class="field">
+                        <span>Released from</span>
+                        <input type="number" class="input" inputmode="numeric" placeholder="Any" min="1888" max="@(DateTime.UtcNow.Year + 2)"
+                               @bind="_yearFromText" />
+                    </label>
+                    <label class="field">
+                        <span>Released up to</span>
+                        <input type="number" class="input" inputmode="numeric" placeholder="Any" min="1888" max="@(DateTime.UtcNow.Year + 2)"
+                               @bind="_yearToText" />
+                    </label>
+                    <label class="field field--wide">
+                        <span>Maximum runtime</span>
+                        <select class="select" @bind="_maxRuntime">
+                            <option value="">Any length</option>
+                            <option value="90">Under 90 minutes</option>
+                            <option value="105">Under 105 minutes</option>
+                            <option value="120">Under 2 hours</option>
+                            <option value="150">Under 2½ hours</option>
+                            <option value="180">Under 3 hours</option>
+                        </select>
+                    </label>
+                </div>
+            </fieldset>
+        </div>
+
+        <footer class="filter-drawer__footer">
+            <button type="button" class="btn btn--ghost" @onclick="ClearAll">Clear all</button>
+            <button type="button" class="btn btn--primary" @onclick="ApplyAsync">
+                Show films
+                @if (_selectedCount > 0)
+                {
+                    <span class="btn__count">@_selectedCount</span>
+                }
+            </button>
+        </footer>
+    </aside>
+</div>
+
+@code {
+    private static readonly (string Label, double? Value)[] RatingPresets =
+    [
+        ("Any", null), ("6.0+", 6.0), ("7.0+", 7.0), ("7.5+", 7.5), ("8.0+", 8.0), ("8.5+", 8.5)
+    ];
+
+    private static readonly ParentalRating[] FilmRatings =
+        [ParentalRating.G, ParentalRating.PG, ParentalRating.PG13, ParentalRating.R, ParentalRating.NC17];
+
+    private static readonly ParentalRating[] TvRatings =
+        [ParentalRating.TVY, ParentalRating.TVY7, ParentalRating.TVG, ParentalRating.TVPG, ParentalRating.TV14, ParentalRating.TVMA];
+
+    private static readonly ParentalRating[] OtherRatings = [ParentalRating.Unrated, ParentalRating.Unknown];
+
+    [Parameter, EditorRequired] public LibraryViewState State { get; set; } = default!;
+    [Parameter] public IReadOnlyList<string> Genres { get; set; } = [];
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback OnApply { get; set; }
+    [Parameter] public EventCallback OnClearAll { get; set; }
+
+    private double? _minRating;
+    private readonly HashSet<ParentalRating> _parentals = [];
+    private readonly HashSet<string> _genres = new(StringComparer.OrdinalIgnoreCase);
+    private string _yearFromText = string.Empty;
+    private string _yearToText = string.Empty;
+    private string _maxRuntime = string.Empty;
+    private string? _error;
+
+    private List<string> GenreOptions => Genres
+        .Concat(_genres.Where(g => !Genres.Contains(g, StringComparer.OrdinalIgnoreCase)))
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .OrderBy(g => g, StringComparer.OrdinalIgnoreCase)
+        .ToList();
+
+    private int _selectedCount =>
+        (_minRating.HasValue ? 1 : 0) + _parentals.Count + _genres.Count +
+        ((!string.IsNullOrWhiteSpace(_yearFromText) || !string.IsNullOrWhiteSpace(_yearToText)) ? 1 : 0) +
+        (!string.IsNullOrWhiteSpace(_maxRuntime) ? 1 : 0);
+
+    protected override void OnInitialized()
+    {
+        _minRating = State.MinImdbRating;
+        foreach (var rating in State.ParentalRatings) _parentals.Add(rating);
+        foreach (var genre in State.Genres) _genres.Add(genre);
+        _yearFromText = State.YearFrom?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
+        _yearToText = State.YearTo?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
+        _maxRuntime = State.MaxRuntimeMinutes?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
+    }
+
+    private void ToggleParental(ParentalRating rating)
+    {
+        if (!_parentals.Remove(rating))
+        {
+            _parentals.Add(rating);
+        }
+    }
+
+    private void ToggleGenre(string genre)
+    {
+        if (!_genres.Remove(genre))
+        {
+            _genres.Add(genre);
+        }
+    }
+
+    private async Task ApplyAsync()
+    {
+        _error = null;
+        int? from = null, to = null;
+        if (!string.IsNullOrWhiteSpace(_yearFromText))
+        {
+            if (!int.TryParse(_yearFromText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedFrom) || parsedFrom < 1888 || parsedFrom > 2200)
+            {
+                _error = "Enter a valid year between 1888 and 2200, or leave the field empty.";
+                return;
+            }
+
+            from = parsedFrom;
+        }
+
+        if (!string.IsNullOrWhiteSpace(_yearToText))
+        {
+            if (!int.TryParse(_yearToText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedTo) || parsedTo < 1888 || parsedTo > 2200)
+            {
+                _error = "Enter a valid year between 1888 and 2200, or leave the field empty.";
+                return;
+            }
+
+            to = parsedTo;
+        }
+
+        if (from is not null && to is not null && from > to)
+        {
+            _error = "The first release year needs to be earlier than the last one.";
+            return;
+        }
+
+        State.MinImdbRating = _minRating;
+        State.ParentalRatings.Clear();
+        foreach (var rating in _parentals) State.ParentalRatings.Add(rating);
+        State.Genres.Clear();
+        foreach (var genre in _genres) State.Genres.Add(genre);
+        State.YearFrom = from;
+        State.YearTo = to;
+        State.MaxRuntimeMinutes = int.TryParse(_maxRuntime, NumberStyles.Integer, CultureInfo.InvariantCulture, out var runtime) ? runtime : null;
+        State.PageSize = LibraryViewState.DefaultPageSize;
+
+        await OnApply.InvokeAsync();
+    }
+
+    private async Task Close() => await OnClose.InvokeAsync();
+
+    private async Task ClearAll() => await OnClearAll.InvokeAsync();
+
+    private async Task OnKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key == "Escape")
+        {
+            await Close();
+        }
+    }
+}

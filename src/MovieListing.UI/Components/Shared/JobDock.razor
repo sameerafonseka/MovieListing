@@ -1,0 +1,182 @@
+@implements IDisposable
+@inject ILibraryJobService Jobs
+
+@if (_showDock && _snapshot.Phase != JobPhase.Idle)
+{
+    <section class="job-dock @(_snapshot.IsRunning ? "is-running" : "is-finished") @(HasProblem ? "has-problem" : string.Empty)"
+             role="status" aria-live="polite">
+        <span class="job-dock__icon">
+            @if (_snapshot.IsRunning)
+            {
+                <span class="spinner spinner--dark" aria-hidden="true"></span>
+            }
+            else if (HasProblem)
+            {
+                <Icon Name="alert" Size="20" />
+            }
+            else
+            {
+                <Icon Name="@(_snapshot.Phase == JobPhase.Cancelled ? "x" : "check")" Size="20" />
+            }
+        </span>
+
+        <div class="job-dock__body">
+            <div class="job-dock__heading">
+                <strong>@Heading</strong>
+                @if (!_snapshot.IsRunning)
+                {
+                    <button type="button" class="icon-btn icon-btn--small" aria-label="Dismiss notification" @onclick="Dismiss">
+                        <Icon Name="x" Size="15" />
+                    </button>
+                }
+            </div>
+
+            @if (_snapshot.IsRunning && _snapshot.Phase == JobPhase.Fetching && _snapshot.Total > 0)
+            {
+                <p class="job-dock__line">
+                    <span class="job-dock__title">@_snapshot.CurrentTitle</span>
+                    <span class="job-dock__count">@_snapshot.Completed of @_snapshot.Total</span>
+                </p>
+                <div class="progress" role="progressbar" aria-label="Details fetched" aria-valuemin="0" aria-valuemax="@_snapshot.Total" aria-valuenow="@_snapshot.Completed">
+                    <span class="progress__bar" style="width: @(((int)Math.Round(_snapshot.Fraction * 100)).ToString(CultureInfo.InvariantCulture))%"></span>
+                </div>
+            }
+            else if (_snapshot.IsRunning)
+            {
+                <p class="job-dock__line"><span class="job-dock__truncate">@_snapshot.Message</span></p>
+                <div class="progress progress--indeterminate" role="progressbar" aria-label="Working">
+                    <span class="progress__bar"></span>
+                </div>
+            }
+            else
+            {
+                <p class="job-dock__line"><span>@_snapshot.Message</span></p>
+            }
+        </div>
+
+        @if (_snapshot.IsRunning)
+        {
+            <button type="button" class="btn btn--quiet btn--compact job-dock__cancel" @onclick="Cancel" disabled="@_cancelRequested">
+                @(_cancelRequested ? "Stopping…" : "Cancel")
+            </button>
+        }
+    </section>
+}
+
+@code {
+    private LibraryJobSnapshot _snapshot = new();
+    private bool _showDock;
+    private bool _cancelRequested;
+    private CancellationTokenSource? _hideCts;
+    private bool _disposed;
+
+    private bool HasProblem =>
+        _snapshot.Phase == JobPhase.Failed ||
+        (_snapshot.Summary?.Failed ?? 0) > 0 ||
+        (_snapshot.Summary?.Conflicts ?? 0) > 0;
+
+    private string Heading => _snapshot.Phase switch
+    {
+        JobPhase.Scanning => "Scanning film folders",
+        JobPhase.Fetching => "Finding film details",
+        JobPhase.Cancelled => "Job cancelled",
+        JobPhase.Failed => "Something went wrong",
+        JobPhase.Finished => HasProblem ? "Finished with items to review" : "Library job finished",
+        _ => "MovieListing"
+    };
+
+    protected override void OnInitialized()
+    {
+        Jobs.Changed += OnJobChanged;
+        _snapshot = Jobs.Current;
+        // A finished job summary belongs to the circuit that watched it finish. New pages and new
+        // browser tabs should not resurrect an old notification from the singleton job service.
+        _showDock = _snapshot.IsRunning;
+    }
+
+    private void OnJobChanged()
+    {
+        _ = InvokeAsync(() =>
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            var wasRunning = _snapshot.IsRunning;
+            _snapshot = Jobs.Current;
+
+            if (_snapshot.IsRunning)
+            {
+                CancelHide();
+                _showDock = true;
+                _cancelRequested = false;
+            }
+            else if (wasRunning || _snapshot.Phase != JobPhase.Idle)
+            {
+                _showDock = true;
+                if (wasRunning)
+                {
+                    ScheduleHide();
+                }
+            }
+
+            StateHasChanged();
+        });
+    }
+
+    private void Cancel()
+    {
+        if (_cancelRequested) return;
+        _cancelRequested = true;
+        Jobs.Cancel();
+    }
+
+    private void Dismiss()
+    {
+        CancelHide();
+        _showDock = false;
+    }
+
+    private void ScheduleHide()
+    {
+        CancelHide();
+        var cts = new CancellationTokenSource();
+        _hideCts = cts;
+        _ = HideAfterDelayAsync(cts.Token);
+    }
+
+    private async Task HideAfterDelayAsync(CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(15), ct);
+            await InvokeAsync(() =>
+            {
+                if (!ct.IsCancellationRequested && !Jobs.Current.IsRunning)
+                {
+                    _showDock = false;
+                    StateHasChanged();
+                }
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            // A new job started or the dock was dismissed.
+        }
+    }
+
+    private void CancelHide()
+    {
+        _hideCts?.Cancel();
+        _hideCts?.Dispose();
+        _hideCts = null;
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Jobs.Changed -= OnJobChanged;
+        CancelHide();
+    }
+}

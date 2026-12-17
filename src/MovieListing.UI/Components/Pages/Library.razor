@@ -1,0 +1,601 @@
+@page "/"
+@page "/library"
+@implements IDisposable
+@inject IMovieCatalogService Catalog
+@inject ILibraryFolderService Folders
+@inject ISettingsService Settings
+@inject ILibraryJobService Jobs
+@inject LibraryViewState View
+
+<PageTitle>Library · MovieListing</PageTitle>
+
+<header class="page-head">
+    <div class="page-head__copy">
+        <h1>Library</h1>
+        <p class="page-sub">@Subtitle</p>
+    </div>
+    <div class="page-head__actions">
+        <button type="button" class="btn btn--primary btn--scan" @onclick="StartScanAsync" disabled="@(_job.IsRunning || _loading || _folders.Count == 0)">
+            @if (_job.IsRunning)
+            {
+                <span class="spinner" aria-hidden="true"></span>
+                <span>@(_job.Phase == JobPhase.Scanning ? "Scanning…" : "Fetching details…")</span>
+            }
+            else
+            {
+                <Icon Name="refresh" />
+                <span>Scan &amp; fetch info</span>
+            }
+        </button>
+    </div>
+</header>
+
+@if (!string.IsNullOrWhiteSpace(_actionError))
+{
+    <p class="inline-alert inline-alert--error page-alert" role="alert"><Icon Name="alert" /><span>@_actionError</span></p>
+}
+
+@if (_folders.Count == 0 && !_loading)
+{
+    <section class="onboarding" aria-labelledby="onboarding-title">
+        <div class="onboarding__copy">
+            <span class="onboarding__tag"><Icon Name="film" Size="16" /> Your library starts here</span>
+            <h2 id="onboarding-title">Turn a folder of films into a shelf you can browse.</h2>
+            <p class="onboarding__lead">
+                Point MovieListing at your film folder. It finds one film per folder, fetches details from OMDb,
+                and saves a <code>movie.nfo</code> and <code>poster.jpg</code> that Jellyfin and Plex can read too.
+            </p>
+            <div class="onboarding__actions">
+                @if (DefaultFolderAvailable)
+                {
+                    <button type="button" class="btn btn--primary btn--large" @onclick="AddSuggestedFolderAsync" disabled="@_addingSuggested">
+                        @if (_addingSuggested)
+                        {
+                            <span class="spinner" aria-hidden="true"></span>
+                            <span>Checking folder…</span>
+                        }
+                        else
+                        {
+                            <Icon Name="plus" />
+                            <span>@SuggestedFolderButtonLabel</span>
+                        }
+                    </button>
+                    <a class="btn btn--ghost btn--large" href="/settings">Choose another folder</a>
+                }
+                else
+                {
+                    <a class="btn btn--primary btn--large" href="/settings"><Icon Name="folder-open" /> Choose a film folder</a>
+                }
+            </div>
+            @if (DefaultFolderAvailable)
+            {
+                <p class="onboarding__suggested">
+                    <span>Suggested folder</span>
+                    <code>@Settings.DefaultLibraryPath</code>
+                </p>
+            }
+            <ul class="onboarding__points">
+                <li><Icon Name="check" Size="16" /> One film per folder, extras and existing files stay untouched</li>
+                <li><Icon Name="check" Size="16" /> Filter by IMDb score, parental rating, genre, year and runtime</li>
+                <li><Icon Name="check" Size="16" /> Everything stays on this PC</li>
+            </ul>
+        </div>
+        <div class="onboarding__art" aria-hidden="true">
+            <div class="shelf-art">
+                <div class="shelf-art__card shelf-art__card--one">
+                    <span class="shelf-art__badge">IMDb <strong>7.4</strong></span>
+                    <span class="shelf-art__title">Feature one</span>
+                </div>
+                <div class="shelf-art__card shelf-art__card--two">
+                    <span class="shelf-art__badge">PG-13</span>
+                    <span class="shelf-art__title">Feature two</span>
+                </div>
+                <div class="shelf-art__card shelf-art__card--three">
+                    <span class="shelf-art__badge">R</span>
+                    <span class="shelf-art__title">Feature three</span>
+                </div>
+                <div class="shelf-art__beam"></div>
+            </div>
+        </div>
+    </section>
+}
+else if (_folders.Count > 0 && _stats.TotalMovies == 0 && !_loading)
+{
+    <section class="empty-state">
+        <span class="empty-state__icon"><Icon Name="folder-open" Size="28" /></span>
+        <h2>No films indexed yet</h2>
+        <p>
+            @if (_folders.Count == 1)
+            {
+                <span><code>@_folders[0].Path</code> is ready to scan.</span>
+            }
+            else
+            {
+                <span>@_folders.Count folders are ready to scan.</span>
+            }
+            Run the scan to find films and fetch their details.
+        </p>
+        <button type="button" class="btn btn--primary btn--large" @onclick="StartScanAsync" disabled="@_job.IsRunning">
+            <Icon Name="refresh" />
+            <span>Scan &amp; fetch info</span>
+        </button>
+    </section>
+}
+else
+{
+    @if (_stats.Conflicts > 0 && !View.ConflictsOnly)
+    {
+        <button type="button" class="conflict-banner" @onclick="ShowConflictsAsync">
+            <span class="conflict-banner__icon"><Icon Name="alert" Size="20" /></span>
+            <span class="conflict-banner__copy">
+                <strong>@_stats.Conflicts @(_stats.Conflicts == 1 ? "film needs" : "films need") a file decision.</strong>
+                <span>Existing movie.nfo or poster.jpg files were left untouched.</span>
+            </span>
+            <span class="conflict-banner__action">Review <Icon Name="arrow-right" Size="16" /></span>
+        </button>
+    }
+
+    <div class="library-toolbar" role="search">
+        <div class="search-field">
+            <span class="search-field__icon"><Icon Name="search" /></span>
+            <input type="text" class="search-field__input" placeholder="Search films, actors or directors"
+                   aria-label="Search films" autocomplete="off" spellcheck="false"
+                   value="@View.Search" @oninput="OnSearchInput" />
+            @if (!string.IsNullOrWhiteSpace(View.Search))
+            {
+                <button type="button" class="search-field__clear" aria-label="Clear search" @onclick="ClearSearchAsync">
+                    <Icon Name="x" Size="16" />
+                </button>
+            }
+        </div>
+
+        <button type="button" class="btn btn--secondary filter-toggle @(View.DrawerFilterCount > 0 ? "has-filters" : string.Empty)" @onclick="OpenFilters">
+            <Icon Name="sliders" />
+            <span>Filters</span>
+            @if (View.DrawerFilterCount > 0)
+            {
+                <span class="count-badge">@View.DrawerFilterCount</span>
+            }
+        </button>
+
+        <label class="sort-field">
+            <span class="sort-field__label">Sort</span>
+            <span class="sort-field__icon"><Icon Name="sort" Size="16" /></span>
+            <select class="sort-field__select" @bind="View.Sort" @bind:after="OnSortChanged" aria-label="Sort films">
+                @foreach (var option in SortOptions)
+                {
+                    <option value="@option.Value">@option.Label</option>
+                }
+            </select>
+        </label>
+    </div>
+
+    @if (HasActiveChips)
+    {
+        <div class="active-filters" aria-label="Active filters">
+            @if (View.ConflictsOnly)
+            {
+                <button type="button" class="filter-chip filter-chip--alert" @onclick="ClearConflictsAsync" aria-label="Remove file decision filter">
+                    Needs a file decision <Icon Name="x" Size="14" />
+                </button>
+            }
+            @if (View.MinImdbRating is { } minRating)
+            {
+                <button type="button" class="filter-chip" @onclick="RemoveMinRatingAsync" aria-label="Remove IMDb rating filter">
+                    IMDb @UiFormat.Rating(minRating)+ <Icon Name="x" Size="14" />
+                </button>
+            }
+            @foreach (var rating in View.ParentalRatings.OrderBy(r => r).ToList())
+            {
+                <button type="button" class="filter-chip" @onclick="() => RemoveParentalAsync(rating)" aria-label="Remove @rating.ToDisplayName() filter">
+                    @rating.ToDisplayName() <Icon Name="x" Size="14" />
+                </button>
+            }
+            @foreach (var genre in View.Genres.OrderBy(g => g, StringComparer.OrdinalIgnoreCase).ToList())
+            {
+                <button type="button" class="filter-chip" @onclick="() => RemoveGenreAsync(genre)" aria-label="Remove @genre filter">
+                    @genre <Icon Name="x" Size="14" />
+                </button>
+            }
+            @if (View.YearFrom is not null || View.YearTo is not null)
+            {
+                <button type="button" class="filter-chip" @onclick="RemoveYearsAsync" aria-label="Remove year filter">
+                    @YearChipLabel <Icon Name="x" Size="14" />
+                </button>
+            }
+            @if (View.MaxRuntimeMinutes is { } maxRuntime)
+            {
+                <button type="button" class="filter-chip" @onclick="RemoveRuntimeAsync" aria-label="Remove runtime filter">
+                    Under @maxRuntime min <Icon Name="x" Size="14" />
+                </button>
+            }
+            <button type="button" class="text-btn" @onclick="ClearAllFiltersAsync">Clear all</button>
+        </div>
+    }
+
+    @if (!string.IsNullOrWhiteSpace(_error))
+    {
+        <p class="inline-alert inline-alert--error page-alert" role="alert">
+            <Icon Name="alert" />
+            <span>@_error</span>
+            <button type="button" class="text-btn" @onclick="ReloadFromButtonAsync">Try again</button>
+        </p>
+    }
+
+    @if (_result is null && _loading)
+    {
+        <div class="poster-grid" aria-hidden="true">
+            @for (var i = 0; i < 8; i++)
+            {
+                <div class="movie-card movie-card--skeleton">
+                    <div class="skeleton skeleton--poster"></div>
+                    <div class="skeleton skeleton--title"></div>
+                    <div class="skeleton skeleton--meta"></div>
+                </div>
+            }
+        </div>
+    }
+    else if (_result is not null && _result.TotalCount == 0)
+    {
+        <section class="empty-state empty-state--filters">
+            <span class="empty-state__icon"><Icon Name="search" Size="26" /></span>
+            <h2>No films match these filters</h2>
+            <p>Try a different title, loosen the filters, or clear everything to return to the full shelf.</p>
+            <button type="button" class="btn btn--primary" @onclick="ClearAllFiltersAsync"><Icon Name="x" Size="16" /> Clear all filters</button>
+        </section>
+    }
+    else if (_result is not null)
+    {
+        <div class="results-summary">
+            <p>@ResultsLabel</p>
+            @if (!_job.IsRunning)
+            {
+                <span class="results-summary__hint">Select a poster for cast, plot and file details</span>
+            }
+        </div>
+
+        <div class="poster-grid @(_loading ? "is-refreshing" : string.Empty)" aria-busy="@(_loading ? "true" : "false")">
+            @foreach (var movie in _result.Items)
+            {
+                <MovieCard Movie="movie" @key="movie.Id" />
+            }
+        </div>
+
+        @if (_result.HasMore)
+        {
+            <div class="load-more">
+                <button type="button" class="btn btn--secondary" @onclick="LoadMoreAsync" disabled="@_loading">
+                    @if (_loading)
+                    {
+                        <span class="spinner spinner--dark" aria-hidden="true"></span>
+                    }
+                    Show more films
+                </button>
+            </div>
+        }
+    }
+}
+
+@if (_drawerOpen)
+{
+    <FilterDrawer State="View" Genres="_genres" OnClose="CloseFilters" OnApply="ApplyFiltersAsync" OnClearAll="ClearAllFromDrawerAsync" />
+}
+
+@code {
+    private static readonly (string Label, MovieSort Value)[] SortOptions =
+    [
+        ("Title A–Z", MovieSort.Title),
+        ("Highest IMDb", MovieSort.ImdbDesc),
+        ("Newest first", MovieSort.YearDesc),
+        ("Recently added", MovieSort.AddedDesc),
+        ("Shortest first", MovieSort.RuntimeAsc)
+    ];
+
+    private MovieListResult? _result;
+    private LibraryStats _stats = new();
+    private IReadOnlyList<string> _genres = [];
+    private IReadOnlyList<LibraryFolder> _folders = [];
+    private LibraryJobSnapshot _job = new();
+    private bool _loading = true;
+    private bool _drawerOpen;
+    private bool _addingSuggested;
+    private string? _error;
+    private string? _actionError;
+    private int _searchVersion;
+    private CancellationTokenSource? _searchCts;
+    private bool _disposed;
+
+    private bool DefaultFolderAvailable =>
+        !string.IsNullOrWhiteSpace(Settings.DefaultLibraryPath) && Directory.Exists(Settings.DefaultLibraryPath);
+
+    private string SuggestedFolderButtonLabel
+    {
+        get
+        {
+            var path = Settings.DefaultLibraryPath ?? string.Empty;
+            return path.Length <= 22 ? $"Add {path}" : "Add suggested folder";
+        }
+    }
+
+    private string Subtitle
+    {
+        get
+        {
+            if (_folders.Count == 0)
+            {
+                return "Add a film folder to begin.";
+            }
+
+            if (_stats.TotalMovies == 0)
+            {
+                return _folders.Count == 1 ? "Your folder is ready to scan." : "Your folders are ready to scan.";
+            }
+
+            var films = _stats.TotalMovies == 1 ? "1 film indexed" : $"{_stats.TotalMovies} films indexed";
+            return _stats.LastScanUtc is null
+                ? films
+                : $"{films} · Last scan {UiFormat.Date(_stats.LastScanUtc)}";
+        }
+    }
+
+    private bool HasActiveChips => View.DrawerFilterCount > 0 || View.ConflictsOnly;
+
+    private string YearChipLabel => (View.YearFrom, View.YearTo) switch
+    {
+        ({ } from, { } to) => $"{from}–{to}",
+        ({ } from, null) => $"From {from}",
+        (null, { } to) => $"Up to {to}",
+        _ => "Year"
+    };
+
+    private string ResultsLabel
+    {
+        get
+        {
+            if (_result is null) return string.Empty;
+            if (_result.TotalCount == _result.LibraryCount)
+            {
+                return _result.LibraryCount == 1 ? "1 film" : $"{_result.LibraryCount} films";
+            }
+
+            return $"{_result.TotalCount} of {_result.LibraryCount} films";
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        _job = Jobs.Current;
+        Jobs.Changed += OnJobChanged;
+        await LoadAllAsync(initial: true);
+    }
+
+    private async Task LoadAllAsync(bool initial = false)
+    {
+        if (_disposed) return;
+        _error = null;
+        if (initial) _loading = true;
+
+        try
+        {
+            var query = View.BuildQuery();
+            var resultTask = Catalog.SearchAsync(query);
+            var statsTask = Catalog.GetStatsAsync();
+            var genresTask = Catalog.GetGenresAsync();
+            var foldersTask = Folders.GetFoldersAsync();
+            await Task.WhenAll(resultTask, statsTask, genresTask, foldersTask);
+
+            _result = await resultTask;
+            _stats = await statsTask;
+            _genres = await genresTask;
+            _folders = await foldersTask;
+        }
+        catch (Exception ex)
+        {
+            _error = "The library could not be loaded. " + ex.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task ReloadResultsAsync()
+    {
+        if (_disposed) return;
+        _error = null;
+        _loading = true;
+        StateHasChanged();
+        try
+        {
+            var resultTask = Catalog.SearchAsync(View.BuildQuery());
+            var statsTask = Catalog.GetStatsAsync();
+            await Task.WhenAll(resultTask, statsTask);
+            _result = await resultTask;
+            _stats = await statsTask;
+        }
+        catch (Exception ex)
+        {
+            _error = "The library could not be refreshed. " + ex.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task ReloadFromButtonAsync() => await LoadAllAsync();
+
+    private async Task StartScanAsync()
+    {
+        _actionError = null;
+        var started = await Jobs.StartAsync(new LibraryJobRequest { FetchMetadata = true, ForceRefresh = false });
+        if (!started)
+        {
+            _actionError = "A library job is already running. Wait for it to finish or cancel it first.";
+        }
+    }
+
+    private async Task AddSuggestedFolderAsync()
+    {
+        if (string.IsNullOrWhiteSpace(Settings.DefaultLibraryPath)) return;
+        _addingSuggested = true;
+        _actionError = null;
+        try
+        {
+            await Folders.AddFolderAsync(Settings.DefaultLibraryPath);
+            await LoadAllAsync();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            _actionError = ex.Message;
+        }
+        finally
+        {
+            _addingSuggested = false;
+        }
+    }
+
+    private void OnJobChanged()
+    {
+        _ = InvokeAsync(async () =>
+        {
+            if (_disposed) return;
+            var wasRunning = _job.IsRunning;
+            _job = Jobs.Current;
+            if (wasRunning && !_job.IsRunning)
+            {
+                await LoadAllAsync();
+            }
+
+            StateHasChanged();
+        });
+    }
+
+    private async Task OnSearchInput(ChangeEventArgs args)
+    {
+        View.Search = args.Value?.ToString() ?? string.Empty;
+        await DebounceSearchAsync(resetPage: true);
+    }
+
+    private async Task DebounceSearchAsync(bool resetPage)
+    {
+        var version = ++_searchVersion;
+        _searchCts?.Cancel();
+        _searchCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _searchCts = cts;
+        try
+        {
+            await Task.Delay(240, cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+
+        if (_disposed || version != _searchVersion) return;
+        if (resetPage) View.PageSize = LibraryViewState.DefaultPageSize;
+        await ReloadResultsAsync();
+    }
+
+    private async Task ClearSearchAsync()
+    {
+        _searchVersion++;
+        _searchCts?.Cancel();
+        View.Search = string.Empty;
+        View.PageSize = LibraryViewState.DefaultPageSize;
+        await ReloadResultsAsync();
+    }
+
+    private async Task OnSortChanged()
+    {
+        View.PageSize = LibraryViewState.DefaultPageSize;
+        await ReloadResultsAsync();
+    }
+
+    private void OpenFilters() => _drawerOpen = true;
+    private void CloseFilters() => _drawerOpen = false;
+
+    private async Task ApplyFiltersAsync()
+    {
+        _drawerOpen = false;
+        await ReloadResultsAsync();
+    }
+
+    private async Task ClearAllFromDrawerAsync()
+    {
+        _drawerOpen = false;
+        View.ClearFilters();
+        await ReloadResultsAsync();
+    }
+
+    private async Task ClearAllFiltersAsync()
+    {
+        View.ClearFilters();
+        await ReloadResultsAsync();
+    }
+
+    private async Task ClearConflictsAsync()
+    {
+        View.ConflictsOnly = false;
+        View.PageSize = LibraryViewState.DefaultPageSize;
+        await ReloadResultsAsync();
+    }
+
+    private async Task ShowConflictsAsync()
+    {
+        View.ConflictsOnly = true;
+        View.PageSize = LibraryViewState.DefaultPageSize;
+        await ReloadResultsAsync();
+    }
+
+    private async Task RemoveMinRatingAsync()
+    {
+        View.MinImdbRating = null;
+        View.PageSize = LibraryViewState.DefaultPageSize;
+        await ReloadResultsAsync();
+    }
+
+    private async Task RemoveParentalAsync(ParentalRating rating)
+    {
+        View.ParentalRatings.Remove(rating);
+        View.PageSize = LibraryViewState.DefaultPageSize;
+        await ReloadResultsAsync();
+    }
+
+    private async Task RemoveGenreAsync(string genre)
+    {
+        View.Genres.Remove(genre);
+        View.PageSize = LibraryViewState.DefaultPageSize;
+        await ReloadResultsAsync();
+    }
+
+    private async Task RemoveYearsAsync()
+    {
+        View.YearFrom = null;
+        View.YearTo = null;
+        View.PageSize = LibraryViewState.DefaultPageSize;
+        await ReloadResultsAsync();
+    }
+
+    private async Task RemoveRuntimeAsync()
+    {
+        View.MaxRuntimeMinutes = null;
+        View.PageSize = LibraryViewState.DefaultPageSize;
+        await ReloadResultsAsync();
+    }
+
+    private async Task LoadMoreAsync()
+    {
+        View.PageSize += LibraryViewState.DefaultPageSize;
+        await ReloadResultsAsync();
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Jobs.Changed -= OnJobChanged;
+        _searchCts?.Cancel();
+        _searchCts?.Dispose();
+    }
+}

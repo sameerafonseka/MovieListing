@@ -1,0 +1,83 @@
+namespace MovieListing.Core.Models;
+
+/// <summary>One search result returned by OMDb's ?s= endpoint.</summary>
+public sealed record OmdbSearchItem(string Title, int? Year, string ImdbId, string? PosterUrl);
+
+/// <summary>The subset of OMDb movie details that MovieListing stores.</summary>
+public sealed record OmdbMovie
+{
+    public string ImdbId { get; init; } = string.Empty;
+    public string Title { get; init; } = string.Empty;
+    public string? OriginalTitle { get; init; }
+    public string? Year { get; init; }
+    public DateOnly? Released { get; init; }
+    public int? RuntimeMinutes { get; init; }
+    public string? RatedRaw { get; init; }
+    public ParentalRating ParentalRating { get; init; }
+    public IReadOnlyList<string> Genres { get; init; } = [];
+    public string? Director { get; init; }
+    public string? Writers { get; init; }
+    public string? Actors { get; init; }
+    public string? Plot { get; init; }
+    public string? Language { get; init; }
+    public string? Country { get; init; }
+    public string? Awards { get; init; }
+    public string? PosterUrl { get; init; }
+    public double? ImdbRating { get; init; }
+    public int? ImdbVotes { get; init; }
+}
+
+/// <summary>Movie facts mapped either from an OMDb response or from a pre-existing NFO file.</summary>
+public sealed class MovieMetadata
+{
+    public string Title { get; set; } = string.Empty;
+    public string? OriginalTitle { get; set; }
+    public int? Year { get; set; }
+    public DateOnly? Premiered { get; set; }
+    public int? RuntimeMinutes { get; set; }
+    public string? Plot { get; set; }
+    public string? Tagline { get; set; }
+    public string? RatedRaw { get; set; }
+    public ParentalRating ParentalRating { get; set; } = ParentalRating.Unknown;
+    public List<string> Genres { get; set; } = [];
+    public string? Director { get; set; }
+    public string? Writers { get; set; }
+    public string? Actors { get; set; }
+    public string? Language { get; set; }
+    public string? Country { get; set; }
+    public string? Awards { get; set; }
+    public string? ImdbId { get; set; }
+    public double? ImdbRating { get; set; }
+    public int? ImdbVotes { get; set; }
+    public string? PosterUrl { get; set; }
+}
+
+public sealed record MovieCandidate(string ImdbId, string Title, int? Year, string? PosterUrl);
+
+public sealed record OmdbTestResult(bool Success, string Message);
+
+public sealed class MetadataApplyResult
+{
+    public FetchOutcome Outcome { get; init; }
+    public string Message { get; init; } = string.Empty;
+    public string? Notice { get; init; }
+    public int CandidateCount { get; init; }
+
+    /// <summary>True when the rest of the current job cannot succeed (invalid key, quota reached).</summary>
+    public bool AbortRemaining { get; init; }
+
+    public static MetadataApplyResult Matched(string message, string? notice = null) =>
+        new() { Outcome = FetchOutcome.Matched, Message = message, Notice = notice };
+
+    public static MetadataApplyResult NeedsReview(string message, int candidateCount) =>
+        new() { Outcome = FetchOutcome.NeedsReview, Message = message, CandidateCount = candidateCount };
+
+    public static MetadataApplyResult Failed(string message, bool abortRemaining = false) =>
+        new() { Outcome = FetchOutcome.Failed, Message = message, AbortRemaining = abortRemaining };
+
+    public static MetadataApplyResult Conflict(string message) =>
+        new() { Outcome = FetchOutcome.Conflict, Message = message };
+
+    public static MetadataApplyResult Skipped(string message) =>
+        new() { Outcome = FetchOutcome.Skipped, Message = message };
+}

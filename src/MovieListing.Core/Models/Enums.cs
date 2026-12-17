@@ -1,0 +1,64 @@
+namespace MovieListing.Core.Models;
+
+public enum MetadataState
+{
+    NotFetched = 0,
+    Matched = 1,
+    NeedsReview = 2,
+    Failed = 3,
+    Conflict = 4
+}
+
+/// <summary>
+/// US film and television advisory ratings as returned by OMDb, plus explicit unrated/unknown states.
+/// </summary>
+public enum ParentalRating
+{
+    Unknown = 0,
+    G = 1,
+    PG = 2,
+    PG13 = 3,
+    R = 4,
+    NC17 = 5,
+    TVY = 6,
+    TVY7 = 7,
+    TVG = 8,
+    TVPG = 9,
+    TV14 = 10,
+    TVMA = 11,
+    Unrated = 12
+}
+
+public enum MovieSort
+{
+    Title = 0,
+    YearDesc = 1,
+    ImdbDesc = 2,
+    AddedDesc = 3,
+    RuntimeAsc = 4
+}
+
+public enum ConflictAction
+{
+    BackupAndReplace = 0,
+    UseExisting = 1
+}
+
+public enum JobPhase
+{
+    Idle = 0,
+    Scanning = 1,
+    Fetching = 2,
+    Finished = 3,
+    Cancelled = 4,
+    Failed = 5
+}
+
+public enum FetchOutcome
+{
+    Matched = 0,
+    NeedsReview = 1,
+    Failed = 2,
+    Conflict = 3,
+    Skipped = 4
+}

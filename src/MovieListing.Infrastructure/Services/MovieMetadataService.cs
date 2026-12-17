@@ -1,0 +1,622 @@
+using System.Globalization;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using MovieListing.Core.Models;
+using MovieListing.Core.Services;
+using MovieListing.Core.Utilities;
+using MovieListing.Infrastructure.Persistence;
+using MovieListing.Infrastructure.Storage;
+
+namespace MovieListing.Infrastructure.Services;
+
+public sealed class MovieMetadataService(
+    IDbContextFactory<MovieListingDbContext> dbFactory,
+    IOmdbClient omdb,
+    PosterDownloader posterDownloader,
+    IMovieFileStore fileStore,
+    ISettingsService settings,
+    ILogger<MovieMetadataService> logger) : IMovieMetadataService
+{
+    private const string ProviderName = "OMDb";
+    private const string ExistingNfoSource = "Existing NFO";
+
+    public async Task<IReadOnlyList<MovieCandidate>> SearchAsync(string query, int? year, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            return [];
+        }
+
+        var apiKey = await settings.GetOmdbApiKeyAsync(ct).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            throw new InvalidOperationException("Add an OMDb API key in Settings before searching.");
+        }
+
+        IReadOnlyList<OmdbSearchItem> results;
+        try
+        {
+            results = await omdb.SearchAsync(apiKey, query, year, ct).ConfigureAwait(false);
+        }
+        catch (OmdbException ex) when (ex.Kind == OmdbErrorKind.NotFound)
+        {
+            results = [];
+        }
+
+        return results
+            .Take(12)
+            .Select(r => new MovieCandidate(r.ImdbId, r.Title, r.Year, r.PosterUrl))
+            .ToList();
+    }
+
+    public async Task<MetadataApplyResult> FetchAsync(Guid movieId, bool force, string? imdbIdOverride = null, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var movie = await db.Movies
+            .Include(m => m.MovieGenres)
+            .FirstOrDefaultAsync(m => m.Id == movieId, ct)
+            .ConfigureAwait(false);
+
+        if (movie is null)
+        {
+            return MetadataApplyResult.Failed("This film is no longer in the library.");
+        }
+
+        var manual = !string.IsNullOrWhiteSpace(imdbIdOverride);
+        if (!force && !manual && movie.State == MetadataState.Matched)
+        {
+            return MetadataApplyResult.Skipped("Metadata is already up to date.");
+        }
+
+        var state = fileStore.ReadState(movie.FolderPath);
+        SyncStateWithDisk(movie, state);
+
+        if (movie.State == MetadataState.Conflict && !force && !manual)
+        {
+            return MetadataApplyResult.Conflict(movie.ErrorMessage ?? "Existing files in this folder need a decision.");
+        }
+
+        if (fileStore.HasUnownedFileConflict(movie.FolderPath, state, ignoreKeptFlags: manual, out var conflictingFiles))
+        {
+            if (manual)
+            {
+                return MetadataApplyResult.Failed(
+                    $"This folder already has {conflictingFiles}. Use Replace with OMDb on the film page to back up the existing files before changing the match.");
+            }
+
+            movie.State = MetadataState.Conflict;
+            movie.ErrorMessage = $"Existing {conflictingFiles} found in this folder.";
+            movie.CandidatesJson = null;
+            movie.NoticeMessage = null;
+            movie.NfoKeptExternal = state.NfoKeptExternal;
+            movie.PosterKeptExternal = state.PosterKeptExternal;
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            return MetadataApplyResult.Conflict(movie.ErrorMessage);
+        }
+
+        var apiKey = await settings.GetOmdbApiKeyAsync(ct).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            return await FailAsync(db, movie, state, "Add an OMDb API key in Settings to fetch movie details.", abortRemaining: true, ct)
+                .ConfigureAwait(false);
+        }
+
+        var existingNfo = fileStore.GetExistingNfoPath(movie.FolderPath);
+        var keepExistingNfo = state.NfoKeptExternal && !string.IsNullOrWhiteSpace(existingNfo) && !manual;
+
+        string targetImdbId;
+        if (manual)
+        {
+            targetImdbId = imdbIdOverride!.Trim();
+        }
+        else if (keepExistingNfo)
+        {
+            if (string.IsNullOrWhiteSpace(movie.ImdbId))
+            {
+                return MetadataApplyResult.Skipped("The existing NFO is being kept. There is no IMDb ID to fetch a poster with.");
+            }
+
+            targetImdbId = movie.ImdbId;
+        }
+        else if (!string.IsNullOrWhiteSpace(movie.ImdbId) && movie.MetadataFetchedUtc is not null)
+        {
+            // A film that was already matched is refreshed by its confirmed IMDb ID. Re-running the
+            // title search on every refresh could turn a confirmed match back into an ambiguous one.
+            targetImdbId = movie.ImdbId;
+        }
+        else
+        {
+            IReadOnlyList<OmdbSearchItem> candidates;
+            try
+            {
+                candidates = await SearchWithFallbackAsync(apiKey, movie.Title, movie.Year, ct).ConfigureAwait(false);
+            }
+            catch (OmdbException ex)
+            {
+                logger.LogWarning(ex, "OMDb title search failed for {MovieId} ({Title}).", movie.Id, movie.Title);
+                return await FailAsync(db, movie, state, FriendlyMessage(ex), AbortRemaining(ex), ct).ConfigureAwait(false);
+            }
+
+            if (candidates.Count == 0)
+            {
+                var message = movie.Year is { } year
+                    ? $"No OMDb match was found for \"{movie.Title}\" ({year}). Use Fix match to search manually."
+                    : $"No OMDb match was found for \"{movie.Title}\". Use Fix match to search manually.";
+                return await FailAsync(db, movie, state, message, abortRemaining: false, ct).ConfigureAwait(false);
+            }
+
+            var decision = MetadataMatcher.Decide(movie.Title, movie.Year, candidates);
+            if (decision.Kind != MatchDecisionKind.AutoMatch || decision.Best is null)
+            {
+                var reviewCandidates = decision.RankedCandidates
+                    .Take(8)
+                    .Select(c => new MovieCandidate(c.Item.ImdbId, c.Item.Title, c.Item.Year, c.Item.PosterUrl))
+                    .ToList();
+
+                movie.State = MetadataState.NeedsReview;
+                movie.ErrorMessage = null;
+                movie.NoticeMessage = null;
+                movie.CandidatesJson = CandidateList.Serialize(reviewCandidates);
+                movie.NfoKeptExternal = state.NfoKeptExternal;
+                movie.PosterKeptExternal = state.PosterKeptExternal;
+                await db.SaveChangesAsync(ct).ConfigureAwait(false);
+
+                return MetadataApplyResult.NeedsReview(
+                    $"{reviewCandidates.Count} possible OMDb {(reviewCandidates.Count == 1 ? "match" : "matches")} found. Pick the right film.",
+                    reviewCandidates.Count);
+            }
+
+            targetImdbId = decision.Best.ImdbId;
+        }
+
+        OmdbMovie detail;
+        try
+        {
+            detail = await omdb.GetByImdbIdAsync(apiKey, targetImdbId, ct).ConfigureAwait(false);
+        }
+        catch (OmdbException ex)
+        {
+            logger.LogWarning(ex, "OMDb detail fetch failed for {MovieId} ({ImdbId}).", movie.Id, targetImdbId);
+            return await FailAsync(db, movie, state, FriendlyMessage(ex), AbortRemaining(ex), ct).ConfigureAwait(false);
+        }
+
+        // When an existing NFO is being kept, only the missing poster is fetched. Metadata facts stay owned by that NFO.
+        if (keepExistingNfo)
+        {
+            return await FetchPosterOnlyAsync(db, movie, state, detail, apiKey, ct).ConfigureAwait(false);
+        }
+
+        var metadata = Map(detail);
+        var existingPoster = fileStore.ReadExistingPosterFileName(movie.FolderPath);
+        var keepExistingPoster = state.PosterKeptExternal && existingPoster is not null;
+
+        byte[]? posterBytes = null;
+        string? posterExtension = null;
+        string? notice = null;
+        if (!keepExistingPoster)
+        {
+            if (string.IsNullOrWhiteSpace(detail.PosterUrl))
+            {
+                notice = "OMDb has no poster for this title.";
+            }
+            else
+            {
+                try
+                {
+                    var downloaded = await posterDownloader.DownloadAsync(detail.PosterUrl, ct).ConfigureAwait(false);
+                    posterBytes = downloaded.Bytes;
+                    posterExtension = downloaded.Extension;
+                }
+                catch (PosterDownloadException ex)
+                {
+                    notice = "Poster not saved: " + ex.Message;
+                    logger.LogWarning(ex, "Poster download failed for {MovieId}.", movie.Id);
+                }
+            }
+        }
+
+        try
+        {
+            // Ensure the app state folder is writable before modifying any media-server files.
+            fileStore.SaveState(movie.FolderPath, state);
+
+            await fileStore.WriteNfoAsync(movie.FolderPath, metadata, state, ct).ConfigureAwait(false);
+            state.ImdbId = metadata.ImdbId;
+            state.Source = ProviderName;
+            state.MetadataFetchedUtc = DateTime.UtcNow;
+            state.IsManualMatch = manual;
+            fileStore.SaveState(movie.FolderPath, state);
+
+            if (posterBytes is not null && posterExtension is not null)
+            {
+                await fileStore.WritePosterAsync(movie.FolderPath, posterBytes, posterExtension, state, ct).ConfigureAwait(false);
+                fileStore.SaveState(movie.FolderPath, state);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(ex, "Could not write metadata files for {MovieId} in {Folder}.", movie.Id, movie.FolderPath);
+            return await FailAsync(
+                db, movie, state,
+                "Could not save metadata files in the film folder. Check that the folder is writable and try again.",
+                abortRemaining: false, ct).ConfigureAwait(false);
+        }
+
+        MovieMapper.Apply(movie, metadata, manual ? "OMDb (manual match)" : ProviderName);
+        movie.State = MetadataState.Matched;
+        movie.ErrorMessage = null;
+        movie.NoticeMessage = notice ?? (keepExistingPoster ? "Existing poster.jpg was kept." : null);
+        movie.CandidatesJson = null;
+        movie.MetadataFetchedUtc = DateTime.UtcNow;
+        movie.NfoKeptExternal = false;
+        movie.PosterKeptExternal = keepExistingPoster;
+        movie.PosterFileName = keepExistingPoster ? existingPoster : state.PosterFileName;
+
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+
+        return MetadataApplyResult.Matched(
+            $"{movie.Title} updated from OMDb.",
+            movie.NoticeMessage);
+    }
+
+    public async Task<MetadataApplyResult> ResolveConflictAsync(Guid movieId, ConflictAction action, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var movie = await db.Movies
+            .Include(m => m.MovieGenres)
+            .FirstOrDefaultAsync(m => m.Id == movieId, ct)
+            .ConfigureAwait(false);
+
+        if (movie is null)
+        {
+            return MetadataApplyResult.Failed("This film is no longer in the library.");
+        }
+
+        var state = fileStore.ReadState(movie.FolderPath);
+        SyncStateWithDisk(movie, state);
+        var apiKey = await settings.GetOmdbApiKeyAsync(ct).ConfigureAwait(false);
+        var existingNfo = fileStore.GetExistingNfoPath(movie.FolderPath);
+        var existingPoster = fileStore.ReadExistingPosterFileName(movie.FolderPath);
+
+        if (action == ConflictAction.BackupAndReplace)
+        {
+            if (string.IsNullOrWhiteSpace(apiKey))
+            {
+                return MetadataApplyResult.Failed("Add an OMDb API key in Settings before replacing existing files.", abortRemaining: true);
+            }
+
+            string backupDirectory;
+            try
+            {
+                backupDirectory = fileStore.BackupConflictingFiles(movie.FolderPath, state);
+                fileStore.SaveState(movie.FolderPath, state);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.LogWarning(ex, "Could not back up existing metadata files for {MovieId}.", movie.Id);
+                return MetadataApplyResult.Failed("The existing files could not be backed up. Check that the film folder is writable and try again.");
+            }
+
+            var relativeBackup = Path.GetRelativePath(movie.FolderPath, backupDirectory);
+            var result = await FetchAsync(movieId, force: true, imdbIdOverride: null, ct).ConfigureAwait(false);
+            var backupNotice = $"Existing files were backed up to {relativeBackup}.";
+            return result.Outcome == FetchOutcome.Matched
+                ? MetadataApplyResult.Matched(result.Message, CombineNotices(backupNotice, result.Notice))
+                : result;
+        }
+
+        // Keep existing files.
+        if (!string.IsNullOrWhiteSpace(existingNfo))
+        {
+            var parsed = fileStore.ReadExistingNfo(movie.FolderPath);
+            if (parsed is null)
+            {
+                return MetadataApplyResult.Failed(
+                    "The existing movie.nfo could not be read. Choose Back up and replace to fetch fresh details from OMDb.");
+            }
+
+            state.NfoKeptExternal = true;
+            state.NfoFileName = Path.GetFileName(existingNfo);
+            state.ImdbId = parsed.ImdbId ?? state.ImdbId;
+            state.Source = ExistingNfoSource;
+            state.MetadataFetchedUtc = DateTime.UtcNow;
+            state.IsManualMatch = false;
+
+            string? notice = null;
+            if (existingPoster is not null)
+            {
+                state.PosterKeptExternal = true;
+                state.PosterFileName = existingPoster;
+            }
+            else
+            {
+                state.PosterKeptExternal = false;
+                state.PosterFileName = null;
+
+                if (string.IsNullOrWhiteSpace(parsed.ImdbId))
+                {
+                    notice = "No poster was included and the existing NFO has no IMDb ID.";
+                }
+                else if (!string.IsNullOrWhiteSpace(apiKey))
+                {
+                    try
+                    {
+                        var detail = await omdb.GetByImdbIdAsync(apiKey, parsed.ImdbId, ct).ConfigureAwait(false);
+                        if (string.IsNullOrWhiteSpace(detail.PosterUrl))
+                        {
+                            notice = "OMDb has no poster for this title.";
+                        }
+                        else
+                        {
+                            var poster = await posterDownloader.DownloadAsync(detail.PosterUrl, ct).ConfigureAwait(false);
+                            await fileStore.WritePosterAsync(movie.FolderPath, poster.Bytes, poster.Extension, state, ct).ConfigureAwait(false);
+                        }
+                    }
+                    catch (OmdbException ex)
+                    {
+                        notice = "Poster not downloaded: " + FriendlyMessage(ex);
+                    }
+                    catch (PosterDownloadException ex)
+                    {
+                        notice = "Poster not saved: " + ex.Message;
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        notice = "Metadata was imported, but the poster could not be saved. Check that the film folder is writable.";
+                    }
+                }
+            }
+
+            try
+            {
+                fileStore.SaveState(movie.FolderPath, state);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.LogWarning(ex, "Could not write the app state for {MovieId}.", movie.Id);
+                return MetadataApplyResult.Failed("Could not save the folder's MovieListing state. Check that the film folder is writable and try again.");
+            }
+
+            MovieMapper.Apply(movie, parsed, ExistingNfoSource);
+            movie.State = MetadataState.Matched;
+            movie.ErrorMessage = null;
+            movie.CandidatesJson = null;
+            movie.NoticeMessage = notice;
+            movie.MetadataFetchedUtc = DateTime.UtcNow;
+            movie.NfoKeptExternal = true;
+            movie.PosterKeptExternal = state.PosterKeptExternal;
+            movie.PosterFileName = state.PosterFileName;
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+
+            return MetadataApplyResult.Matched(
+                "Existing files kept. Movie details were imported from the existing NFO.",
+                notice);
+        }
+
+        // Only an external poster was in the way. Keep it and fetch the NFO from OMDb.
+        if (existingPoster is not null)
+        {
+            state.PosterKeptExternal = true;
+            state.PosterFileName = existingPoster;
+        }
+
+        state.NfoKeptExternal = false;
+        try
+        {
+            fileStore.SaveState(movie.FolderPath, state);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            logger.LogWarning(ex, "Could not write the app state for {MovieId}.", movie.Id);
+            return MetadataApplyResult.Failed("Could not save the folder's MovieListing state. Check that the film folder is writable and try again.");
+        }
+
+        var fetchResult = await FetchAsync(movieId, force: true, imdbIdOverride: null, ct).ConfigureAwait(false);
+        if (fetchResult.Outcome == FetchOutcome.Matched && existingPoster is not null)
+        {
+            return MetadataApplyResult.Matched(fetchResult.Message, CombineNotices("Existing poster.jpg was kept.", fetchResult.Notice));
+        }
+
+        return fetchResult;
+    }
+
+    private async Task<MetadataApplyResult> FetchPosterOnlyAsync(
+        Persistence.MovieListingDbContext db,
+        Movie movie,
+        MovieSidecarState state,
+        OmdbMovie detail,
+        string apiKey,
+        CancellationToken ct)
+    {
+        _ = apiKey;
+        var existingPoster = fileStore.ReadExistingPosterFileName(movie.FolderPath);
+        if (state.PosterKeptExternal && existingPoster is not null)
+        {
+            movie.State = MetadataState.Matched;
+            movie.ErrorMessage = null;
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            return MetadataApplyResult.Matched("Existing NFO and poster kept.", null);
+        }
+
+        string? notice = null;
+        if (string.IsNullOrWhiteSpace(detail.PosterUrl))
+        {
+            notice = "OMDb has no poster for this title.";
+        }
+        else
+        {
+            try
+            {
+                var downloaded = await posterDownloader.DownloadAsync(detail.PosterUrl, ct).ConfigureAwait(false);
+                await fileStore.WritePosterAsync(movie.FolderPath, downloaded.Bytes, downloaded.Extension, state, ct).ConfigureAwait(false);
+                fileStore.SaveState(movie.FolderPath, state);
+            }
+            catch (PosterDownloadException ex)
+            {
+                notice = "Poster not saved: " + ex.Message;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                notice = "The poster could not be saved. Check that the film folder is writable.";
+            }
+        }
+
+        movie.State = MetadataState.Matched;
+        movie.ErrorMessage = null;
+        movie.NoticeMessage = notice;
+        movie.NfoKeptExternal = true;
+        movie.PosterKeptExternal = false;
+        movie.PosterFileName = state.PosterFileName;
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+
+        return MetadataApplyResult.Matched("Existing NFO kept. Poster checked.", notice);
+    }
+
+    private async Task<IReadOnlyList<OmdbSearchItem>> SearchWithFallbackAsync(string apiKey, string title, int? year, CancellationToken ct)
+    {
+        try
+        {
+            var results = await omdb.SearchAsync(apiKey, title, year, ct).ConfigureAwait(false);
+            if (results.Count > 0)
+            {
+                return results;
+            }
+        }
+        catch (OmdbException ex) when (ex.Kind == OmdbErrorKind.NotFound)
+        {
+            // Fall through to the year-less search.
+        }
+
+        if (year is null)
+        {
+            return [];
+        }
+
+        try
+        {
+            return await omdb.SearchAsync(apiKey, title, null, ct).ConfigureAwait(false);
+        }
+        catch (OmdbException ex) when (ex.Kind == OmdbErrorKind.NotFound)
+        {
+            return [];
+        }
+    }
+
+    private static MovieMetadata Map(OmdbMovie omdb)
+    {
+        int? year = null;
+        if (!string.IsNullOrWhiteSpace(omdb.Year) &&
+            omdb.Year.Length >= 4 &&
+            int.TryParse(omdb.Year.AsSpan(0, 4), out var parsedYear))
+        {
+            year = parsedYear;
+        }
+
+        return new MovieMetadata
+        {
+            Title = omdb.Title.Trim(),
+            OriginalTitle = omdb.OriginalTitle,
+            Year = year,
+            Premiered = omdb.Released,
+            RuntimeMinutes = omdb.RuntimeMinutes,
+            Plot = omdb.Plot,
+            RatedRaw = omdb.RatedRaw,
+            ParentalRating = omdb.ParentalRating,
+            Genres = omdb.Genres.ToList(),
+            Director = omdb.Director,
+            Writers = omdb.Writers,
+            Actors = omdb.Actors,
+            Language = omdb.Language,
+            Country = omdb.Country,
+            Awards = omdb.Awards,
+            ImdbId = omdb.ImdbId,
+            ImdbRating = omdb.ImdbRating,
+            ImdbVotes = omdb.ImdbVotes,
+            PosterUrl = omdb.PosterUrl
+        };
+    }
+
+    private static void SyncStateWithDisk(Movie movie, MovieSidecarState state)
+    {
+        if (state.NfoKeptExternal && string.IsNullOrWhiteSpace(GetExistingNfoPathSafe(movie.FolderPath)))
+        {
+            state.NfoKeptExternal = false;
+        }
+
+        if (state.PosterKeptExternal && string.IsNullOrWhiteSpace(GetExistingPosterSafe(movie.FolderPath)))
+        {
+            state.PosterKeptExternal = false;
+        }
+
+        movie.NfoKeptExternal = state.NfoKeptExternal;
+        movie.PosterKeptExternal = state.PosterKeptExternal;
+    }
+
+    private static string GetExistingNfoPathSafe(string folderPath)
+    {
+        var canonical = Path.Combine(folderPath, FileConventions.MovieNfoFileName);
+        if (File.Exists(canonical))
+        {
+            return canonical;
+        }
+
+        try
+        {
+            return Directory.EnumerateFiles(folderPath, "*.nfo", SearchOption.TopDirectoryOnly).FirstOrDefault() ?? string.Empty;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return string.Empty;
+        }
+    }
+
+    private static string GetExistingPosterSafe(string folderPath)
+    {
+        foreach (var name in FileConventions.PosterFileNames)
+        {
+            if (File.Exists(Path.Combine(folderPath, name)))
+            {
+                return name;
+            }
+        }
+
+        return string.Empty;
+    }
+
+    private static async Task<MetadataApplyResult> FailAsync(
+        Persistence.MovieListingDbContext db,
+        Movie movie,
+        MovieSidecarState state,
+        string message,
+        bool abortRemaining,
+        CancellationToken ct)
+    {
+        movie.State = MetadataState.Failed;
+        movie.ErrorMessage = message;
+        movie.NoticeMessage = null;
+        movie.CandidatesJson = null;
+        movie.NfoKeptExternal = state.NfoKeptExternal;
+        movie.PosterKeptExternal = state.PosterKeptExternal;
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        return MetadataApplyResult.Failed(message, abortRemaining);
+    }
+
+    private static bool AbortRemaining(OmdbException ex) =>
+        ex.Kind is OmdbErrorKind.InvalidApiKey or OmdbErrorKind.RateLimited;
+
+    private static string FriendlyMessage(OmdbException ex) => ex.Kind switch
+    {
+        OmdbErrorKind.InvalidApiKey => "OMDb rejected the API key. Update it in Settings.",
+        OmdbErrorKind.RateLimited => "OMDb's request limit was reached. Try again later or upgrade your OMDb plan.",
+        OmdbErrorKind.Network => "Could not reach OMDb. Check your connection and try again.",
+        OmdbErrorKind.TooManyResults => ex.Message,
+        _ => "OMDb returned a response that could not be read. Try again in a moment."
+    };
+
+    private static string? CombineNotices(string? first, string? second)
+    {
+        if (string.IsNullOrWhiteSpace(first)) return second;
+        if (string.IsNullOrWhiteSpace(second)) return first;
+        return first.TrimEnd() + " " + second;
+    }
+}

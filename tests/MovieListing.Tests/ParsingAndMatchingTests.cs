@@ -1,0 +1,107 @@
+using MovieListing.Core.Models;
+using MovieListing.Core.Parsing;
+using MovieListing.Core.Utilities;
+using MovieListing.Infrastructure.Services;
+
+namespace MovieListing.Tests;
+
+public class MovieNameParserTests
+{
+    [Theory]
+    [InlineData("Ballerina (2025) [1080p] [BluRay] [5.1] [YTS.MX]", "Ballerina.2025.1080p.BluRay.x264.AAC5.1-[YTS.MX].mp4", "Ballerina", 2025)]
+    [InlineData("Jungle Cruise (2021) [1080p] [BluRay] [5.1] [YTS.MX]", "Jungle.Cruise.2021.1080p.BluRay.x264.AAC5.1-[YTS.MX].mp4", "Jungle Cruise", 2021)]
+    [InlineData("Black Sea (2014) [BluRay] [1080p] [YTS.AM]", "Black.Sea.2014.1080p.BluRay.x264-[YTS.AM].mp4", "Black Sea", 2014)]
+    [InlineData("Carolina Caroline (2025) [1080p] [BluRay] [5.1] [YTS.GG - YTS.BZ]", "Carolina.Caroline.2025.1080p.BluRay.x264.AAC5.1-[YTS.GG].mp4", "Carolina Caroline", 2025)]
+    [InlineData("Blade Runner 2049 (2017)", "Blade.Runner.2049.2017.1080p.mkv", "Blade Runner 2049", 2017)]
+    [InlineData("2001 A Space Odyssey (1968)", "2001.A.Space.Odyssey.1968.mkv", "2001 A Space Odyssey", 1968)]
+    public void Parse_Uses_folder_name_and_year(string folder, string video, string expectedTitle, int expectedYear)
+    {
+        var parsed = MovieNameParser.Parse(folder, video);
+        Assert.Equal(expectedTitle, parsed.Title);
+        Assert.Equal(expectedYear, parsed.Year);
+    }
+
+    [Fact]
+    public void Parse_Falls_back_to_video_file_when_folder_has_no_year()
+    {
+        var parsed = MovieNameParser.Parse("Downloads", "The.Matrix.1999.1080p.BluRay.x264-GROUP.mkv");
+        Assert.Equal("The Matrix", parsed.Title);
+        Assert.Equal(1999, parsed.Year);
+    }
+
+    [Fact]
+    public void Parse_Strips_release_tokens_when_no_year_exists()
+    {
+        var parsed = MovieNameParser.Parse("Unsorted", "Some.Great.Film.1080p.BluRay.x264-GROUP.mkv");
+        Assert.Equal("Some Great Film", parsed.Title);
+        Assert.Null(parsed.Year);
+    }
+
+    [Theory]
+    [InlineData("R", ParentalRating.R)]
+    [InlineData("PG-13", ParentalRating.PG13)]
+    [InlineData("pg 13", ParentalRating.PG13)]
+    [InlineData("Rated R", ParentalRating.R)]
+    [InlineData("TV-MA", ParentalRating.TVMA)]
+    [InlineData("TV-Y7-FV", ParentalRating.TVY7)]
+    [InlineData("Not Rated", ParentalRating.Unrated)]
+    [InlineData("Unrated", ParentalRating.Unrated)]
+    [InlineData("N/A", ParentalRating.Unknown)]
+    [InlineData("", ParentalRating.Unknown)]
+    [InlineData("Something else", ParentalRating.Unknown)]
+    public void ParentalRatings_Normalize(string raw, ParentalRating expected)
+    {
+        Assert.Equal(expected, ParentalRatings.Normalize(raw));
+    }
+}
+
+public class MetadataMatcherTests
+{
+    private static OmdbSearchItem Item(string title, int? year, string id) => new(title, year, id, null);
+
+    [Fact]
+    public void Exact_title_and_year_is_auto_matched()
+    {
+        var decision = MetadataMatcher.Decide("Ballerina", 2025, [Item("Ballerina", 2025, "tt1")]);
+        Assert.Equal(MatchDecisionKind.AutoMatch, decision.Kind);
+        Assert.Equal("tt1", decision.Best?.ImdbId);
+    }
+
+    [Fact]
+    public void Matching_year_wins_over_a_remake_with_the_same_title()
+    {
+        var decision = MetadataMatcher.Decide("The Thing", 2011, [Item("The Thing", 1982, "tt1"), Item("The Thing", 2011, "tt2")]);
+        Assert.Equal(MatchDecisionKind.AutoMatch, decision.Kind);
+        Assert.Equal("tt2", decision.Best?.ImdbId);
+    }
+
+    [Fact]
+    public void Without_a_year_two_same_titles_need_review()
+    {
+        var decision = MetadataMatcher.Decide("The Thing", null, [Item("The Thing", 1982, "tt1"), Item("The Thing", 2011, "tt2")]);
+        Assert.Equal(MatchDecisionKind.NeedsReview, decision.Kind);
+        Assert.Null(decision.Best);
+    }
+
+    [Fact]
+    public void Clearly_unrelated_title_needs_review_or_no_match()
+    {
+        var decision = MetadataMatcher.Decide("Ballerina", 2025, [Item("Totally Different Movie", 2025, "tt9")]);
+        Assert.NotEqual(MatchDecisionKind.AutoMatch, decision.Kind);
+    }
+
+    [Fact]
+    public void Empty_results_are_no_match()
+    {
+        var decision = MetadataMatcher.Decide("Nothing", 2000, []);
+        Assert.Equal(MatchDecisionKind.NoMatch, decision.Kind);
+    }
+
+    [Fact]
+    public void NormalizeTitle_handles_accents_articles_and_ampersands()
+    {
+        Assert.Equal("leon", MetadataMatcher.NormalizeTitle("Léon"));
+        Assert.Equal("thing", MetadataMatcher.NormalizeTitle("The Thing"));
+        Assert.Equal("law and order", MetadataMatcher.NormalizeTitle("Law & Order"));
+    }
+}

@@ -1,0 +1,65 @@
+<div class="modal-layer" role="presentation" @onkeydown="OnKeyDown">
+    <div class="modal-backdrop" @onclick="CancelAsync"></div>
+    <section class="modal-card modal-card--narrow" role="dialog" aria-modal="true" aria-labelledby="@_titleId">
+        <button type="button" class="icon-btn modal-card__close" aria-label="Close" @onclick="CancelAsync" disabled="@IsBusy">
+            <Icon Name="x" />
+        </button>
+        <span class="modal-card__icon @(Danger ? "is-danger" : string.Empty)">
+            <Icon Name="@(Danger ? "alert" : "info")" Size="22" />
+        </span>
+        <h2 id="@_titleId" class="modal-card__title">@Title</h2>
+        <p class="modal-card__body">@Body</p>
+        @if (ChildContent is not null)
+        {
+            <div class="modal-card__extra">@ChildContent</div>
+        }
+        <div class="modal-card__actions">
+            <button type="button" class="btn btn--ghost" @onclick="CancelAsync" disabled="@IsBusy" autofocus>@CancelLabel</button>
+            <button type="button" class="btn @(Danger ? "btn--danger" : "btn--primary")" @onclick="ConfirmAsync" disabled="@IsBusy">
+                @if (IsBusy)
+                {
+                    <span class="spinner" aria-hidden="true"></span>
+                }
+                @ConfirmLabel
+            </button>
+        </div>
+    </section>
+</div>
+
+@code {
+    private readonly string _titleId = $"confirm-{Guid.NewGuid():N}";
+
+    [Parameter, EditorRequired] public string Title { get; set; } = string.Empty;
+    [Parameter, EditorRequired] public string Body { get; set; } = string.Empty;
+    [Parameter] public string ConfirmLabel { get; set; } = "Confirm";
+    [Parameter] public string CancelLabel { get; set; } = "Cancel";
+    [Parameter] public bool Danger { get; set; }
+    [Parameter] public bool IsBusy { get; set; }
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+    [Parameter] public EventCallback OnConfirm { get; set; }
+    [Parameter] public EventCallback OnCancel { get; set; }
+
+    private async Task ConfirmAsync()
+    {
+        if (!IsBusy)
+        {
+            await OnConfirm.InvokeAsync();
+        }
+    }
+
+    private async Task CancelAsync()
+    {
+        if (!IsBusy)
+        {
+            await OnCancel.InvokeAsync();
+        }
+    }
+
+    private async Task OnKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key == "Escape")
+        {
+            await CancelAsync();
+        }
+    }
+}

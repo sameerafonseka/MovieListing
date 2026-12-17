@@ -1,0 +1,641 @@
+@page "/movies/{Id:guid}"
+@implements IDisposable
+@inject IMovieCatalogService Catalog
+@inject IMovieMetadataService Metadata
+@inject ILibraryJobService Jobs
+@inject IFileSystemService FileSystem
+@inject IPosterUrlProvider PosterUrls
+
+<PageTitle>@(_movie?.Title ?? "Film") · MovieListing</PageTitle>
+
+<a class="back-link" href="/"><Icon Name="arrow-left" Size="16" /> Library</a>
+
+@if (_loading && _movie is null)
+{
+    <div class="detail-skeleton" aria-hidden="true">
+        <div class="skeleton detail-skeleton__poster"></div>
+        <div class="detail-skeleton__copy">
+            <div class="skeleton skeleton--title skeleton--wide"></div>
+            <div class="skeleton skeleton--meta"></div>
+            <div class="skeleton skeleton--line"></div>
+            <div class="skeleton skeleton--line"></div>
+            <div class="skeleton skeleton--line skeleton--short"></div>
+        </div>
+    </div>
+}
+else if (_notFound || _movie is null)
+{
+    <section class="empty-state">
+        <span class="empty-state__icon"><Icon Name="film" Size="28" /></span>
+        <h2>That film isn't in the library</h2>
+        <p>It may have been removed from the folder or the index. Scan the library again to refresh it.</p>
+        <a class="btn btn--primary" href="/"><Icon Name="arrow-left" Size="16" /> Back to library</a>
+    </section>
+}
+else
+{
+    var movie = _movie;
+    var busy = IsBusy;
+    var candidates = CandidateList.Deserialize(movie.CandidatesJson);
+
+    @if (!string.IsNullOrWhiteSpace(_message))
+    {
+        <p class="inline-alert inline-alert--success page-alert" role="status"><Icon Name="check" /><span>@_message</span></p>
+    }
+    @if (!string.IsNullOrWhiteSpace(_error))
+    {
+        <p class="inline-alert inline-alert--error page-alert" role="alert"><Icon Name="alert" /><span>@_error</span></p>
+    }
+
+    <article class="detail-hero">
+        <div class="detail-poster">
+            <PosterImage Src="@PosterSrc" Title="@movie.Title" Loading="eager"
+                         Note="@(movie.State == MetadataState.NotFetched ? "Awaiting details" : "No poster yet")" />
+            <div class="detail-poster__shadow" aria-hidden="true"></div>
+        </div>
+
+        <div class="detail-main">
+            @if (movie.MovieGenres.Count > 0)
+            {
+                <div class="genre-row">
+                    @foreach (var genre in movie.MovieGenres.Select(g => g.Name).OrderBy(g => g, StringComparer.OrdinalIgnoreCase))
+                    {
+                        <span class="genre-pill">@genre</span>
+                    }
+                </div>
+            }
+
+            <div class="detail-title-row">
+                <div class="detail-title-group">
+                    <h1 class="detail-title">@movie.Title</h1>
+                    @if (!string.IsNullOrWhiteSpace(movie.OriginalTitle) &&
+                         !movie.OriginalTitle.Equals(movie.Title, StringComparison.OrdinalIgnoreCase))
+                    {
+                        <p class="detail-original">@movie.OriginalTitle</p>
+                    }
+                </div>
+                @if (movie.ImdbRating is { } rating)
+                {
+                    <div class="score-seal" title="IMDb rating">
+                        <span class="score-seal__brand">IMDb</span>
+                        <strong class="score-seal__value">@UiFormat.Rating(rating)</strong>
+                        @if (!string.IsNullOrWhiteSpace(UiFormat.Votes(movie.ImdbVotes)))
+                        {
+                            <span class="score-seal__votes">@UiFormat.Votes(movie.ImdbVotes)</span>
+                        }
+                    </div>
+                }
+            </div>
+
+            <div class="detail-facts">
+                <span class="detail-fact"><Icon Name="calendar" Size="16" /> @(movie.Year?.ToString() ?? "Year unknown")</span>
+                @if (movie.RuntimeMinutes is > 0)
+                {
+                    <span class="detail-fact"><Icon Name="clock" Size="16" /> @UiFormat.Runtime(movie.RuntimeMinutes)</span>
+                }
+                @if (movie.ParentalRating != ParentalRating.Unknown)
+                {
+                    <span class="cert-chip cert-chip--large" title="US parental rating">@movie.ParentalRating.ToDisplayName()</span>
+                }
+                @if (!string.IsNullOrWhiteSpace(movie.Country))
+                {
+                    <span class="detail-fact detail-fact--muted">@movie.Country</span>
+                }
+            </div>
+
+            @if (!string.IsNullOrWhiteSpace(movie.Plot))
+            {
+                <p class="detail-plot">@movie.Plot</p>
+            }
+            else if (movie.State != MetadataState.Matched)
+            {
+                <p class="detail-plot detail-plot--muted">No plot has been saved for this film yet.</p>
+            }
+
+            <div class="detail-actions">
+                @if (movie.NfoKeptExternal)
+                {
+                    <button type="button" class="btn btn--secondary" @onclick="() => _replaceOpen = true" disabled="@busy">
+                        <Icon Name="refresh" Size="17" /> Replace with OMDb…
+                    </button>
+                }
+                else
+                {
+                    <button type="button" class="btn btn--secondary" @onclick="StartRefreshJobAsync" disabled="@busy">
+                        @if (_job.IsRunning && _job.Phase == JobPhase.Fetching)
+                        {
+                            <span class="spinner spinner--dark" aria-hidden="true"></span>
+                            <span>Updating…</span>
+                        }
+                        else
+                        {
+                            <Icon Name="refresh" Size="17" />
+                            <span>@(movie.State == MetadataState.NotFetched || movie.State == MetadataState.Failed ? "Fetch details" : "Refresh details")</span>
+                        }
+                    </button>
+                    <button type="button" class="btn btn--secondary" @onclick="() => _fixOpen = true" disabled="@busy">
+                        <Icon Name="search" Size="17" /> Fix match
+                    </button>
+                }
+                <button type="button" class="btn btn--ghost" @onclick="OpenFolderAsync" disabled="@busy">
+                    <Icon Name="folder-open" Size="17" /> Open folder
+                </button>
+            </div>
+
+            @if (movie.State == MetadataState.Conflict)
+            {
+                <section class="state-panel state-panel--conflict" aria-labelledby="conflict-heading">
+                    <header class="state-panel__head">
+                        <span class="state-panel__icon"><Icon Name="alert" Size="22" /></span>
+                        <div>
+                            <h2 id="conflict-heading">Existing files need a decision</h2>
+                            <p>@ConflictExplanation(movie)</p>
+                        </div>
+                    </header>
+                    <ul class="state-panel__notes">
+                        <li><strong>Back up &amp; fetch:</strong> move the existing file into <code>.movievault\backups</code>, then save fresh OMDb details and poster. Nothing is deleted.</li>
+                        <li><strong>Use existing files:</strong> leave the file in place, import what it contains and keep it as the source for this film.</li>
+                    </ul>
+                    <div class="state-panel__actions">
+                        <button type="button" class="btn btn--primary" @onclick="() => ResolveConflictAsync(ConflictAction.BackupAndReplace)" disabled="@busy">
+                            @if (_conflictBusy && _pendingConflictAction == ConflictAction.BackupAndReplace)
+                            {
+                                <span class="spinner" aria-hidden="true"></span>
+                            }
+                            else
+                            {
+                                <Icon Name="refresh" Size="17" />
+                            }
+                            <span>@(_conflictBusy && _pendingConflictAction == ConflictAction.BackupAndReplace ? "Backing up & fetching…" : "Back up & fetch from OMDb")</span>
+                        </button>
+                        <button type="button" class="btn btn--secondary" @onclick="() => ResolveConflictAsync(ConflictAction.UseExisting)" disabled="@busy">
+                            @if (_conflictBusy && _pendingConflictAction == ConflictAction.UseExisting)
+                            {
+                                <span class="spinner spinner--dark" aria-hidden="true"></span>
+                            }
+                            <span>Use existing files</span>
+                        </button>
+                    </div>
+                </section>
+            }
+            else if (movie.State == MetadataState.NeedsReview)
+            {
+                <section class="state-panel state-panel--review" aria-labelledby="review-heading">
+                    <header class="state-panel__head">
+                        <span class="state-panel__icon"><Icon Name="search" Size="22" /></span>
+                        <div>
+                            <h2 id="review-heading">Which film is this?</h2>
+                            <p>OMDb returned more than one close result, so nothing was saved. Pick the right one, or search again.</p>
+                        </div>
+                    </header>
+
+                    @if (candidates.Count > 0)
+                    {
+                        <div class="candidate-list">
+                            @foreach (var candidate in candidates)
+                            {
+                                <article class="candidate-card">
+                                    <div class="candidate-card__poster">
+                                        <PosterImage Src="@candidate.PosterUrl" Title="@candidate.Title" Note="" />
+                                    </div>
+                                    <div class="candidate-card__info">
+                                        <h3>@candidate.Title</h3>
+                                        <p>@(candidate.Year?.ToString() ?? "Year unknown")</p>
+                                    </div>
+                                    <button type="button" class="btn btn--secondary btn--compact" disabled="@busy" @onclick="() => ApplyCandidateAsync(candidate)">
+                                        @if (_applyingImdbId == candidate.ImdbId)
+                                        {
+                                            <span class="spinner spinner--dark" aria-hidden="true"></span>
+                                            <span>Saving…</span>
+                                        }
+                                        else
+                                        {
+                                            <span>Use this match</span>
+                                        }
+                                    </button>
+                                </article>
+                            }
+                        </div>
+                    }
+
+                    <div class="state-panel__actions">
+                        <button type="button" class="btn btn--secondary" @onclick="() => _fixOpen = true" disabled="@busy">
+                            <Icon Name="search" Size="17" /> Search manually
+                        </button>
+                    </div>
+                </section>
+            }
+            else if (movie.State == MetadataState.Failed)
+            {
+                <section class="state-panel state-panel--failed" aria-labelledby="failed-heading">
+                    <header class="state-panel__head">
+                        <span class="state-panel__icon"><Icon Name="alert" Size="22" /></span>
+                        <div>
+                            <h2 id="failed-heading">Details weren't saved</h2>
+                            <p>@(movie.ErrorMessage ?? "OMDb did not return usable details for this film.")</p>
+                        </div>
+                    </header>
+                    <div class="state-panel__actions">
+                        <button type="button" class="btn btn--primary" @onclick="StartRefreshJobAsync" disabled="@busy">
+                            <Icon Name="refresh" Size="17" /> Try again
+                        </button>
+                        <button type="button" class="btn btn--secondary" @onclick="() => _fixOpen = true" disabled="@busy">
+                            <Icon Name="search" Size="17" /> Fix match
+                        </button>
+                        <a class="btn btn--ghost" href="/settings">Open settings</a>
+                    </div>
+                </section>
+            }
+            else if (movie.State == MetadataState.NotFetched)
+            {
+                <section class="state-panel" aria-labelledby="pending-heading">
+                    <header class="state-panel__head">
+                        <span class="state-panel__icon"><Icon Name="film" Size="22" /></span>
+                        <div>
+                            <h2 id="pending-heading">No details saved yet</h2>
+                            <p>Fetch OMDb details to save the plot, cast, IMDb score and poster into this film's folder.</p>
+                        </div>
+                    </header>
+                </section>
+            }
+            else if (!string.IsNullOrWhiteSpace(movie.NoticeMessage))
+            {
+                <p class="inline-alert inline-alert--info detail-notice"><Icon Name="info" /><span>@movie.NoticeMessage</span></p>
+            }
+        </div>
+    </article>
+
+    <div class="detail-lower">
+        <section class="detail-section" aria-labelledby="crew-heading">
+            <h2 id="crew-heading">Cast &amp; crew</h2>
+            @if (HasPeople(movie))
+            {
+                <dl class="detail-list">
+                    @if (!string.IsNullOrWhiteSpace(movie.Director))
+                    {
+                        <div><dt>Director</dt><dd>@movie.Director</dd></div>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(movie.Writers))
+                    {
+                        <div><dt>Writers</dt><dd>@movie.Writers</dd></div>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(movie.Actors))
+                    {
+                        <div><dt>Cast</dt><dd>@movie.Actors</dd></div>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(movie.Country))
+                    {
+                        <div><dt>Country</dt><dd>@movie.Country</dd></div>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(movie.Language))
+                    {
+                        <div><dt>Language</dt><dd>@movie.Language</dd></div>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(movie.Awards))
+                    {
+                        <div><dt>Awards</dt><dd>@movie.Awards</dd></div>
+                    }
+                </dl>
+            }
+            else
+            {
+                <p class="detail-section__empty">Cast and crew appear here after details are fetched from OMDb.</p>
+            }
+        </section>
+
+        <section class="detail-section" aria-labelledby="files-heading">
+            <h2 id="files-heading">In your folder</h2>
+            <dl class="detail-list detail-list--files">
+                <div><dt>Video file</dt><dd class="break-all">@movie.VideoFileName</dd></div>
+                <div><dt>Size</dt><dd>@UiFormat.FileSize(movie.VideoSizeBytes)</dd></div>
+                <div><dt>Film folder</dt><dd><code class="path-code">@movie.FolderPath</code></dd></div>
+                @if (!string.IsNullOrWhiteSpace(movie.Source))
+                {
+                    <div><dt>Details source</dt><dd>@movie.Source</dd></div>
+                }
+                @if (movie.MetadataFetchedUtc is not null)
+                {
+                    <div><dt>Saved</dt><dd>@UiFormat.Date(movie.MetadataFetchedUtc)</dd></div>
+                }
+            </dl>
+
+            <div class="file-status" aria-label="Files saved for this film">
+                @foreach (var file in GetFileStatuses(movie))
+                {
+                    <div class="file-status__row @(file.Ok ? "is-ok" : "is-pending")">
+                        <span class="file-status__icon"><Icon Name="@(file.Ok ? "check" : "file")" Size="15" /></span>
+                        <code>@file.Name</code>
+                        <span class="file-status__note">@file.Note</span>
+                    </div>
+                }
+            </div>
+
+            <p class="compat-note">
+                <Icon Name="info" Size="16" />
+                <span>Jellyfin reads these files automatically. In Plex, choose the <strong>Plex NFO Movie</strong> agent for the library and enable local assets.</span>
+            </p>
+        </section>
+    </div>
+
+    @if (_fixOpen)
+    {
+        <MatchDialog Movie="movie" IsBlocked="@(_job.IsRunning)" OnClose="() => _fixOpen = false" OnApplied="HandleMatchAppliedAsync" />
+    }
+
+    @if (_replaceOpen)
+    {
+        <ConfirmDialog Title="Replace the existing metadata?"
+                       Body="MovieListing will move the current movie.nfo (and any existing poster.jpg) into .movievault\backups, then fetch fresh details and a poster from OMDb."
+                       ConfirmLabel="@(_replaceBusy ? "Replacing…" : "Back up & replace")"
+                       IsBusy="_replaceBusy" OnConfirm="ReplaceKeptMetadataAsync" OnCancel="() => _replaceOpen = false" />
+    }
+}
+
+@code {
+    [Parameter] public Guid Id { get; set; }
+
+    private Movie? _movie;
+    private LibraryJobSnapshot _job = new();
+    private bool _loading = true;
+    private bool _notFound;
+    private bool _fixOpen;
+    private bool _replaceOpen;
+    private bool _replaceBusy;
+    private bool _conflictBusy;
+    private ConflictAction? _pendingConflictAction;
+    private string? _applyingImdbId;
+    private string? _message;
+    private string? _error;
+    private Guid? _loadedId;
+    private bool _disposed;
+
+    private bool IsBusy =>
+        _job.IsRunning || _replaceBusy || _conflictBusy || _applyingImdbId is not null;
+
+    private string? PosterSrc => _movie is null || string.IsNullOrWhiteSpace(_movie.PosterFileName)
+        ? null
+        : PosterUrls.GetPosterUrl(_movie.Id, _movie.PosterFileName, _movie.MetadataFetchedUtc);
+
+    protected override void OnInitialized()
+    {
+        Jobs.Changed += OnJobChanged;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedId == Id)
+        {
+            return;
+        }
+
+        _loadedId = Id;
+        _message = null;
+        _error = null;
+        _fixOpen = false;
+        _replaceOpen = false;
+        _job = Jobs.Current;
+        await LoadMovieAsync(showLoading: true);
+    }
+
+    private async Task LoadMovieAsync(bool showLoading = false)
+    {
+        if (_disposed) return;
+        if (showLoading)
+        {
+            _loading = true;
+            _movie = null;
+            _notFound = false;
+        }
+
+        try
+        {
+            var loaded = await Catalog.GetMovieAsync(Id);
+            if (loaded is null)
+            {
+                _movie = null;
+                _notFound = true;
+            }
+            else
+            {
+                _movie = loaded;
+                _notFound = false;
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = "This film could not be loaded. " + ex.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private void OnJobChanged()
+    {
+        _ = InvokeAsync(async () =>
+        {
+            if (_disposed) return;
+            var wasRunning = _job.IsRunning;
+            _job = Jobs.Current;
+            if (wasRunning && !_job.IsRunning)
+            {
+                await LoadMovieAsync();
+                if (_job.Phase == JobPhase.Failed)
+                {
+                    _error = _job.Message;
+                }
+            }
+
+            StateHasChanged();
+        });
+    }
+
+    private async Task StartRefreshJobAsync()
+    {
+        _message = null;
+        _error = null;
+        var started = await Jobs.StartAsync(new LibraryJobRequest
+        {
+            FetchMetadata = true,
+            ForceRefresh = true,
+            MovieIds = [Id]
+        });
+
+        if (!started)
+        {
+            _error = "A library job is already running. Wait for it to finish before fetching this film again.";
+        }
+    }
+
+    private async Task ResolveConflictAsync(ConflictAction action)
+    {
+        if (IsBusy) return;
+        _conflictBusy = true;
+        _pendingConflictAction = action;
+        _message = null;
+        _error = null;
+        try
+        {
+            var result = await Metadata.ResolveConflictAsync(Id, action);
+            CaptureResult(result);
+        }
+        catch (Exception ex)
+        {
+            _error = "That action could not be completed. " + ex.Message;
+        }
+        finally
+        {
+            _conflictBusy = false;
+            _pendingConflictAction = null;
+        }
+
+        await LoadMovieAsync();
+    }
+
+    private async Task ReplaceKeptMetadataAsync()
+    {
+        if (IsBusy) return;
+        _replaceBusy = true;
+        _message = null;
+        _error = null;
+        try
+        {
+            var result = await Metadata.ResolveConflictAsync(Id, ConflictAction.BackupAndReplace);
+            CaptureResult(result);
+            _replaceOpen = false;
+        }
+        catch (Exception ex)
+        {
+            _error = "The existing metadata could not be replaced. " + ex.Message;
+        }
+        finally
+        {
+            _replaceBusy = false;
+        }
+
+        await LoadMovieAsync();
+    }
+
+    private async Task ApplyCandidateAsync(MovieCandidate candidate)
+    {
+        if (IsBusy) return;
+        _applyingImdbId = candidate.ImdbId;
+        _message = null;
+        _error = null;
+        try
+        {
+            var result = await Metadata.FetchAsync(Id, force: true, candidate.ImdbId);
+            CaptureResult(result);
+        }
+        catch (Exception ex)
+        {
+            _error = "That match could not be applied. " + ex.Message;
+        }
+        finally
+        {
+            _applyingImdbId = null;
+        }
+
+        await LoadMovieAsync();
+    }
+
+    private async Task HandleMatchAppliedAsync(MetadataApplyResult result)
+    {
+        _fixOpen = false;
+        _message = null;
+        _error = null;
+        CaptureResult(result);
+        await LoadMovieAsync();
+    }
+
+    private void CaptureResult(MetadataApplyResult result)
+    {
+        if (result.Outcome == FetchOutcome.Failed)
+        {
+            _error = result.Message;
+            return;
+        }
+
+        if (result.Outcome == FetchOutcome.Matched)
+        {
+            _message = string.IsNullOrWhiteSpace(result.Notice)
+                ? result.Message
+                : $"{result.Message} {result.Notice}";
+        }
+    }
+
+    private async Task OpenFolderAsync()
+    {
+        if (_movie is null) return;
+        var opened = await FileSystem.OpenFolderInExplorerAsync(_movie.FolderPath);
+        if (!opened)
+        {
+            _error = "Explorer could not open this folder. Check that it still exists.";
+        }
+    }
+
+    private static string ConflictExplanation(Movie movie)
+    {
+        var existing = string.IsNullOrWhiteSpace(movie.ErrorMessage)
+            ? "This folder already has metadata files."
+            : movie.ErrorMessage;
+        return $"{existing} MovieListing left them untouched. Choose how to proceed.";
+    }
+
+    private static bool HasPeople(Movie movie) =>
+        !string.IsNullOrWhiteSpace(movie.Director) ||
+        !string.IsNullOrWhiteSpace(movie.Writers) ||
+        !string.IsNullOrWhiteSpace(movie.Actors) ||
+        !string.IsNullOrWhiteSpace(movie.Country) ||
+        !string.IsNullOrWhiteSpace(movie.Language) ||
+        !string.IsNullOrWhiteSpace(movie.Awards);
+
+    private static IEnumerable<(string Name, string Note, bool Ok)> GetFileStatuses(Movie movie)
+    {
+        if (movie.State == MetadataState.Conflict)
+        {
+            var message = movie.ErrorMessage ?? string.Empty;
+            yield return ("movie.nfo", message.Contains("movie.nfo", StringComparison.OrdinalIgnoreCase) ? "Existing file left untouched" : "Not written yet", false);
+            yield return ("poster.jpg / poster.png", message.Contains("poster", StringComparison.OrdinalIgnoreCase) ? "Existing poster left untouched" : "No poster saved yet", false);
+            yield return (".movievault/movie.json", "Created after you choose", false);
+            yield break;
+        }
+
+        if (movie.NfoKeptExternal)
+        {
+            yield return ("movie.nfo", "Existing file kept", true);
+        }
+        else if (movie.MetadataFetchedUtc is not null)
+        {
+            yield return ("movie.nfo", "Saved by MovieListing", true);
+        }
+        else
+        {
+            yield return ("movie.nfo", "Not written yet", false);
+        }
+
+        if (movie.PosterKeptExternal && !string.IsNullOrWhiteSpace(movie.PosterFileName))
+        {
+            yield return (movie.PosterFileName, "Existing poster kept", true);
+        }
+        else if (!string.IsNullOrWhiteSpace(movie.PosterFileName))
+        {
+            yield return (movie.PosterFileName, "Saved by MovieListing", true);
+        }
+        else
+        {
+            yield return ("poster.jpg", "No poster saved yet", false);
+        }
+
+        yield return movie.MetadataFetchedUtc is not null
+            ? (".movievault/movie.json", "Ownership and app state", true)
+            : (".movievault/movie.json", "Created when details are saved", false);
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        Jobs.Changed -= OnJobChanged;
+    }
+}

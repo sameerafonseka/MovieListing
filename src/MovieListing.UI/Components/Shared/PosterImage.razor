@@ -1,0 +1,42 @@
+<div class="poster-image @(ShowImage ? string.Empty : "is-placeholder") @CssClass" style="@Style">
+    @if (ShowImage)
+    {
+        <img src="@Src" alt="" loading="@Loading" decoding="async" draggable="false" @onerror="OnImageError" />
+    }
+    else
+    {
+        <div class="poster-placeholder" aria-hidden="true">
+            <span class="poster-placeholder__frame"><Icon Name="film" Size="22" /></span>
+            <span class="poster-placeholder__initials">@UiFormat.Initials(Title)</span>
+            <span class="poster-placeholder__note">@Note</span>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public string? Src { get; set; }
+    [Parameter] public string Title { get; set; } = string.Empty;
+    [Parameter] public string Note { get; set; } = "No poster yet";
+    [Parameter] public string? CssClass { get; set; }
+    [Parameter] public string Loading { get; set; } = "lazy";
+
+    private bool _failed;
+    private string? _lastSrc;
+    private int _hue;
+
+    private bool ShowImage => !_failed && !string.IsNullOrWhiteSpace(Src);
+    private string Style => $"--ph-hue: {_hue};";
+
+    protected override void OnParametersSet()
+    {
+        if (!string.Equals(_lastSrc, Src, StringComparison.Ordinal))
+        {
+            _lastSrc = Src;
+            _failed = false;
+        }
+
+        _hue = UiFormat.TitleHue(Title);
+    }
+
+    private void OnImageError() => _failed = true;
+}

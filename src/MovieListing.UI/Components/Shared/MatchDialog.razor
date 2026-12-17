@@ -1,0 +1,204 @@
+@inject IMovieMetadataService Metadata
+
+<div class="modal-layer" role="presentation" @onkeydown="OnKeyDown">
+    <div class="modal-backdrop" @onclick="Close"></div>
+    <section class="modal-card modal-card--wide modal-card--match" role="dialog" aria-modal="true" aria-labelledby="match-dialog-title">
+        <header class="match__header">
+            <div>
+                <h2 id="match-dialog-title" class="modal-card__title">Fix match</h2>
+                <p class="modal-card__body">
+                    Searching for <strong>@Movie.Title</strong>. Pick the OMDb result that belongs to this folder.
+                </p>
+            </div>
+            <button type="button" class="icon-btn" aria-label="Close match search" @onclick="Close" autofocus>
+                <Icon Name="x" />
+            </button>
+        </header>
+
+        <form class="match__search" @onsubmit="SearchAsync" @onsubmit:preventDefault="true">
+            <label class="field match__search-title">
+                <span>Title</span>
+                <input type="text" class="input" @bind="_query" placeholder="Film title" autocomplete="off" spellcheck="false" />
+            </label>
+            <label class="field match__search-year">
+                <span>Year</span>
+                <input type="number" class="input" @bind="_yearText" placeholder="Any" inputmode="numeric" />
+            </label>
+            <button type="submit" class="btn btn--primary match__search-btn" disabled="@(_searching || _applyingId is not null)">
+                @if (_searching)
+                {
+                    <span class="spinner" aria-hidden="true"></span>
+                }
+                else
+                {
+                    <Icon Name="search" Size="16" />
+                }
+                Search
+            </button>
+        </form>
+
+        @if (IsBlocked)
+        {
+            <p class="inline-alert inline-alert--info"><Icon Name="info" />Wait for the current library job to finish before changing a match.</p>
+        }
+
+        @if (!string.IsNullOrWhiteSpace(_error))
+        {
+            <p class="inline-alert inline-alert--error" role="alert"><Icon Name="alert" />@_error</p>
+        }
+
+        <div class="match__results" aria-live="polite">
+            @if (_searching && _results.Count == 0)
+            {
+                <div class="match__empty"><span class="spinner spinner--dark" aria-hidden="true"></span> Searching OMDb…</div>
+            }
+            else if (_hasSearched && _results.Count == 0 && string.IsNullOrWhiteSpace(_error))
+            {
+                <div class="match__empty">
+                    <Icon Name="search" Size="24" />
+                    <strong>No OMDb results</strong>
+                    <span>Try a shorter title or clear the year.</span>
+                </div>
+            }
+            else
+            {
+                @foreach (var candidate in _results)
+                {
+                    var isCurrent = string.Equals(candidate.ImdbId, Movie.ImdbId, StringComparison.OrdinalIgnoreCase);
+                    <article class="match-result @(isCurrent ? "is-current" : string.Empty)">
+                        <div class="match-result__poster">
+                            <PosterImage Src="@candidate.PosterUrl" Title="@candidate.Title" Note="" />
+                        </div>
+                        <div class="match-result__info">
+                            <h3>@candidate.Title</h3>
+                            <p>
+                                <span>@(candidate.Year?.ToString() ?? "Year unknown")</span>
+                                <span class="mono-id">@candidate.ImdbId</span>
+                                @if (isCurrent)
+                                {
+                                    <span class="mini-badge">Current match</span>
+                                }
+                            </p>
+                        </div>
+                        <button type="button" class="btn btn--secondary btn--compact" disabled="@(IsBlocked || _applyingId is not null)"
+                                @onclick="() => ApplyAsync(candidate)">
+                            @if (_applyingId == candidate.ImdbId)
+                            {
+                                <span class="spinner spinner--dark" aria-hidden="true"></span>
+                            }
+                            <span>@(_applyingId == candidate.ImdbId ? "Saving…" : "Use this match")</span>
+                        </button>
+                    </article>
+                }
+            }
+        </div>
+    </section>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public Movie Movie { get; set; } = default!;
+    [Parameter] public bool IsBlocked { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback<MetadataApplyResult> OnApplied { get; set; }
+
+    private string _query = string.Empty;
+    private string _yearText = string.Empty;
+    private List<MovieCandidate> _results = [];
+    private bool _searching;
+    private bool _hasSearched;
+    private string? _applyingId;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _query = Movie.Title;
+        _yearText = Movie.Year?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
+        await SearchAsync();
+    }
+
+    private async Task SearchAsync()
+    {
+        if (_searching || _applyingId is not null)
+        {
+            return;
+        }
+
+        _error = null;
+        _hasSearched = false;
+        if (string.IsNullOrWhiteSpace(_query))
+        {
+            _error = "Enter a film title to search.";
+            return;
+        }
+
+        int? year = null;
+        if (!string.IsNullOrWhiteSpace(_yearText))
+        {
+            if (!int.TryParse(_yearText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) || parsed < 1888 || parsed > 2200)
+            {
+                _error = "Enter a valid four-digit year, or leave the year empty.";
+                return;
+            }
+
+            year = parsed;
+        }
+
+        _searching = true;
+        try
+        {
+            _results = (await Metadata.SearchAsync(_query.Trim(), year)).ToList();
+        }
+        catch (Exception ex)
+        {
+            _results = [];
+            _error = ex.Message;
+        }
+        finally
+        {
+            _searching = false;
+            _hasSearched = true;
+        }
+    }
+
+    private async Task ApplyAsync(MovieCandidate candidate)
+    {
+        if (_applyingId is not null || IsBlocked)
+        {
+            return;
+        }
+
+        _applyingId = candidate.ImdbId;
+        _error = null;
+        MetadataApplyResult result;
+        try
+        {
+            result = await Metadata.FetchAsync(Movie.Id, force: true, candidate.ImdbId);
+        }
+        catch (Exception ex)
+        {
+            result = MetadataApplyResult.Failed("The match could not be applied. " + ex.Message);
+        }
+        finally
+        {
+            _applyingId = null;
+        }
+
+        await OnApplied.InvokeAsync(result);
+    }
+
+    private async Task Close()
+    {
+        if (_applyingId is null)
+        {
+            await OnClose.InvokeAsync();
+        }
+    }
+
+    private async Task OnKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key == "Escape")
+        {
+            await Close();
+        }
+    }
+}

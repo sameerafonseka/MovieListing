@@ -1,0 +1,64 @@
+@inject IPosterUrlProvider PosterUrls
+
+<article class="movie-card @(Movie.State == MetadataState.Conflict ? "is-conflict" : string.Empty)">
+    <a class="movie-card__link" href="@($"/movies/{Movie.Id:D}")" aria-label="@BuildAriaLabel()">
+        <div class="movie-card__poster">
+            <PosterImage Src="@PosterSrc" Title="@Movie.Title"
+                         Note="@(Movie.State == MetadataState.NotFetched ? "Awaiting details" : "No poster yet")" />
+            <div class="movie-card__badges">
+                @if (Movie.ImdbRating is { } rating)
+                {
+                    <span class="rating-chip" title="IMDb rating"><span class="rating-chip__brand">IMDb</span><strong>@UiFormat.Rating(rating)</strong></span>
+                }
+                @if (Movie.ParentalRating != ParentalRating.Unknown)
+                {
+                    <span class="cert-chip" title="US parental rating">@Movie.ParentalRating.ToDisplayName()</span>
+                }
+            </div>
+            @if (Movie.State != MetadataState.Matched)
+            {
+                <span class="status-flag status-flag--@Movie.State.ToString().ToLowerInvariant()">
+                    <span class="status-dot"></span>@UiFormat.StatusLabel(Movie.State)
+                </span>
+            }
+        </div>
+        <div class="movie-card__body">
+            <h3 class="movie-card__title">@Movie.Title</h3>
+            <p class="movie-card__meta">
+                <span>@(Movie.Year?.ToString() ?? "Year unknown")</span>
+                @if (Movie.RuntimeMinutes is > 0)
+                {
+                    <span class="meta-sep" aria-hidden="true"></span>
+                    <span>@UiFormat.ShortRuntime(Movie.RuntimeMinutes)</span>
+                }
+                @if (Movie.MovieGenres.Count > 0)
+                {
+                    <span class="meta-sep" aria-hidden="true"></span>
+                    <span class="movie-card__genre">@PrimaryGenre()</span>
+                }
+            </p>
+        </div>
+    </a>
+</article>
+
+@code {
+    [Parameter, EditorRequired] public Movie Movie { get; set; } = default!;
+
+    private string? PosterSrc => string.IsNullOrWhiteSpace(Movie.PosterFileName)
+        ? null
+        : PosterUrls.GetPosterUrl(Movie.Id, Movie.PosterFileName, Movie.MetadataFetchedUtc);
+
+    private string PrimaryGenre()
+    {
+        var genres = Movie.MovieGenres.Select(g => g.Name).OrderBy(g => g, StringComparer.OrdinalIgnoreCase).ToList();
+        if (genres.Count == 0) return string.Empty;
+        return genres.Count > 1 ? $"{genres[0]} +{genres.Count - 1}" : genres[0];
+    }
+
+    private string BuildAriaLabel()
+    {
+        var year = Movie.Year?.ToString() ?? "year unknown";
+        var state = Movie.State == MetadataState.Matched ? string.Empty : $", {UiFormat.StatusLabel(Movie.State)}";
+        return $"{Movie.Title}, {year}{state}";
+    }
+}
