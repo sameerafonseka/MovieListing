@@ -3,7 +3,6 @@
 @inject NavigationManager Navigation
 @inject ILibraryJobService Jobs
 @inject IMovieCatalogService Catalog
-@inject ISettingsService Settings
 
 <div class="app-shell">
     <aside class="sidebar" aria-label="MovieListing">
@@ -35,14 +34,6 @@
 
         <div class="sidebar__spacer"></div>
 
-        <a class="omdb-status @(_hasKey ? "is-on" : "is-off")" href="/settings">
-            <span class="omdb-status__dot" aria-hidden="true"></span>
-            <span class="omdb-status__text">
-                <strong>OMDb @(_hasKey ? "connected" : "not configured")</strong>
-                <small>@(_hasKey ? "IMDb scores and posters" : "Add an API key to fetch details")</small>
-            </span>
-        </a>
-
         <p class="sidebar__foot">Your films stay on this PC.</p>
     </aside>
 
@@ -72,7 +63,6 @@
 
 @code {
     private LibraryStats _stats = new();
-    private bool _hasKey;
     private bool _wasRunning;
 
     private string CurrentPath
@@ -101,7 +91,6 @@
         try
         {
             _stats = await Catalog.GetStatsAsync();
-            _hasKey = (await Settings.GetOmdbKeyStateAsync()).HasKey;
         }
         catch
         {

@@ -546,61 +546,6 @@ h1:focus {
     flex: 1;
 }
 
-.omdb-status {
-    display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    padding: 13px;
-    margin-bottom: 14px;
-    border-radius: 14px;
-    border: 1px solid var(--line);
-    background: rgba(255, 255, 255, .028);
-    transition: background .15s ease, border-color .15s ease;
-}
-
-.omdb-status:hover {
-    background: rgba(255, 255, 255, .055);
-    border-color: var(--line-strong);
-}
-
-.omdb-status__dot {
-    width: 8px;
-    height: 8px;
-    flex: none;
-    margin-top: 5px;
-    border-radius: 50%;
-    background: var(--dim);
-}
-
-.omdb-status.is-on .omdb-status__dot {
-    background: var(--mint);
-    box-shadow: 0 0 0 3px rgba(143, 202, 179, .16);
-}
-
-.omdb-status.is-off .omdb-status__dot {
-    background: var(--amber);
-    box-shadow: 0 0 0 3px rgba(242, 181, 68, .15);
-}
-
-.omdb-status__text {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    min-width: 0;
-}
-
-.omdb-status__text strong {
-    font-size: .81rem;
-    font-weight: 600;
-    line-height: 1.3;
-}
-
-.omdb-status__text small {
-    font-size: .72rem;
-    line-height: 1.45;
-    color: var(--dim);
-}
-
 .sidebar__foot {
     padding: 0 6px;
     font-size: .72rem;
