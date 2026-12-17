@@ -49,6 +49,13 @@ public static class DependencyInjection
             client.DefaultRequestHeaders.UserAgent.ParseAdd("MovieListing/1.0 (local movie library)");
         });
 
+        services.AddHttpClient<IFilmsLkPosterFinder, FilmsLkPosterFinder>(client =>
+        {
+            client.BaseAddress = new Uri("https://www.films.lk/");
+            client.Timeout = TimeSpan.FromSeconds(20);
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("MovieListing/1.0 (local movie library)");
+        });
+
         return services;
     }
 

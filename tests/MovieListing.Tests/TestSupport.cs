@@ -39,18 +39,20 @@ internal sealed class TempDirectory : IDisposable
 
 internal sealed class TestApp : IAsyncDisposable
 {
-    private TestApp(ServiceProvider services, string appDataDirectory, string libraryDirectory, FakeOmdbClient omdb)
+    private TestApp(ServiceProvider services, string appDataDirectory, string libraryDirectory, FakeOmdbClient omdb, FakeFilmsLkPosterFinder filmsLk)
     {
         Services = services;
         AppDataDirectory = appDataDirectory;
         LibraryDirectory = libraryDirectory;
         Omdb = omdb;
+        FilmsLk = filmsLk;
     }
 
     public ServiceProvider Services { get; }
     public string AppDataDirectory { get; }
     public string LibraryDirectory { get; }
     public FakeOmdbClient Omdb { get; }
+    public FakeFilmsLkPosterFinder FilmsLk { get; }
 
     public static Task<TestApp> CreateAsync(TempDirectory temp) => CreateAsyncWithOmdbAsync(temp, new FakeOmdbClient());
 
@@ -71,6 +73,8 @@ internal sealed class TestApp : IAsyncDisposable
         });
         // Replace the network clients with deterministic test doubles registered after the real ones.
         services.AddSingleton<IOmdbClient>(fakeOmdb);
+        var fakeFilmsLk = new FakeFilmsLkPosterFinder();
+        services.AddSingleton<IFilmsLkPosterFinder>(fakeFilmsLk);
         services.AddSingleton(new PosterDownloader(new HttpClient(new StubPosterHandler())));
 
         var provider = services.BuildServiceProvider();
@@ -82,7 +86,7 @@ internal sealed class TestApp : IAsyncDisposable
             await settings.SaveOmdbApiKeyAsync("test-key");
         }
 
-        return new TestApp(provider, appData, library, fakeOmdb);
+        return new TestApp(provider, appData, library, fakeOmdb, fakeFilmsLk);
     }
 
     public static string CreateMovieFolder(string library, string folderName, string videoFileName, string? existingNfo = null, byte[]? existingPoster = null)
@@ -235,6 +239,28 @@ internal sealed class FakeOmdbClient : IOmdbClient
 
     public Task<OmdbTestResult> TestApiKeyAsync(string apiKey, CancellationToken ct = default) =>
         Task.FromResult(new OmdbTestResult(true, "OMDb accepted the key."));
+}
+
+internal sealed class FakeFilmsLkPosterFinder : IFilmsLkPosterFinder
+{
+    public Dictionary<string, string> PosterUrls { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<string> Queries { get; } = [];
+
+    public Task<string?> FindPosterUrlAsync(string title, string? sinhalaTitle, int? year, CancellationToken ct = default)
+    {
+        Queries.Add(title);
+        if (PosterUrls.TryGetValue(title, out var url))
+        {
+            return Task.FromResult<string?>(url);
+        }
+
+        if (sinhalaTitle is not null && PosterUrls.TryGetValue(sinhalaTitle, out var sinhalaUrl))
+        {
+            return Task.FromResult<string?>(sinhalaUrl);
+        }
+
+        return Task.FromResult<string?>(null);
+    }
 }
 
 internal sealed class StubPosterHandler : HttpMessageHandler

@@ -13,6 +13,7 @@ public sealed class MovieMetadataService(
     IDbContextFactory<MovieListingDbContext> dbFactory,
     IOmdbClient omdb,
     PosterDownloader posterDownloader,
+    IFilmsLkPosterFinder filmsLkPosterFinder,
     IMovieFileStore fileStore,
     ISettingsService settings,
     ILogger<MovieMetadataService> logger) : IMovieMetadataService
@@ -228,24 +229,10 @@ public sealed class MovieMetadataService(
         string? notice = null;
         if (!keepExistingPoster)
         {
-            if (string.IsNullOrWhiteSpace(detail.PosterUrl))
-            {
-                notice = "OMDb has no poster for this title.";
-            }
-            else
-            {
-                try
-                {
-                    var downloaded = await posterDownloader.DownloadAsync(detail.PosterUrl, ct).ConfigureAwait(false);
-                    posterBytes = downloaded.Bytes;
-                    posterExtension = downloaded.Extension;
-                }
-                catch (PosterDownloadException ex)
-                {
-                    notice = "Poster not saved: " + ex.Message;
-                    logger.LogWarning(ex, "Poster download failed for {MovieId}.", movie.Id);
-                }
-            }
+            var poster = await ResolvePosterAsync(movie, detail, ct).ConfigureAwait(false);
+            posterBytes = poster.Poster?.Bytes;
+            posterExtension = poster.Poster?.Extension;
+            notice = poster.Notice;
         }
 
         try
@@ -375,23 +362,16 @@ public sealed class MovieMetadataService(
                     try
                     {
                         var detail = await omdb.GetByImdbIdAsync(apiKey, parsed.ImdbId, ct).ConfigureAwait(false);
-                        if (string.IsNullOrWhiteSpace(detail.PosterUrl))
+                        var resolved = await ResolvePosterAsync(movie, detail, ct).ConfigureAwait(false);
+                        notice = resolved.Notice;
+                        if (resolved.Poster is not null)
                         {
-                            notice = "OMDb has no poster for this title.";
-                        }
-                        else
-                        {
-                            var poster = await posterDownloader.DownloadAsync(detail.PosterUrl, ct).ConfigureAwait(false);
-                            await fileStore.WritePosterAsync(movie.FolderPath, poster.Bytes, poster.Extension, state, ct).ConfigureAwait(false);
+                            await fileStore.WritePosterAsync(movie.FolderPath, resolved.Poster.Bytes, resolved.Poster.Extension, state, ct).ConfigureAwait(false);
                         }
                     }
                     catch (OmdbException ex)
                     {
                         notice = "Poster not downloaded: " + FriendlyMessage(ex);
-                    }
-                    catch (PosterDownloadException ex)
-                    {
-                        notice = "Poster not saved: " + ex.Message;
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     {
@@ -471,22 +451,14 @@ public sealed class MovieMetadataService(
             return MetadataApplyResult.Matched("Existing NFO and poster kept.", null);
         }
 
-        string? notice = null;
-        if (string.IsNullOrWhiteSpace(detail.PosterUrl))
-        {
-            notice = "OMDb has no poster for this title.";
-        }
-        else
+        var resolved = await ResolvePosterAsync(movie, detail, ct).ConfigureAwait(false);
+        var notice = resolved.Notice;
+        if (resolved.Poster is not null)
         {
             try
             {
-                var downloaded = await posterDownloader.DownloadAsync(detail.PosterUrl, ct).ConfigureAwait(false);
-                await fileStore.WritePosterAsync(movie.FolderPath, downloaded.Bytes, downloaded.Extension, state, ct).ConfigureAwait(false);
+                await fileStore.WritePosterAsync(movie.FolderPath, resolved.Poster.Bytes, resolved.Poster.Extension, state, ct).ConfigureAwait(false);
                 fileStore.SaveState(movie.FolderPath, state);
-            }
-            catch (PosterDownloadException ex)
-            {
-                notice = "Poster not saved: " + ex.Message;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -503,6 +475,56 @@ public sealed class MovieMetadataService(
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
 
         return MetadataApplyResult.Matched("Existing NFO kept. Poster checked.", notice);
+    }
+
+    /// <summary>
+    /// Downloads the OMDb poster, falling back to films.lk for Sinhala films whose OMDb poster is
+    /// missing or returns an error (common for recent Sri Lankan releases).
+    /// </summary>
+    private async Task<(DownloadedPoster? Poster, string? Notice)> ResolvePosterAsync(Movie movie, OmdbMovie detail, CancellationToken ct)
+    {
+        string? omdbNotice;
+        if (string.IsNullOrWhiteSpace(detail.PosterUrl))
+        {
+            omdbNotice = "OMDb has no poster for this title.";
+        }
+        else
+        {
+            try
+            {
+                var downloaded = await posterDownloader.DownloadAsync(detail.PosterUrl, ct).ConfigureAwait(false);
+                return (downloaded, null);
+            }
+            catch (PosterDownloadException ex)
+            {
+                omdbNotice = "Poster not saved: " + ex.Message;
+                logger.LogWarning(ex, "Poster download failed for {MovieId}.", movie.Id);
+            }
+        }
+
+        if (MovieTitleFormatter.IsSinhala(movie) || MovieTitleFormatter.IsSinhalaLanguage(detail.Language))
+        {
+            try
+            {
+                var sinhalaTitle = MovieTitleFormatter.GetSinhalaTitle(movie)
+                    ?? MovieTitleFormatter.ExtractSinhalaTitle(movie.FolderName, movie.VideoFileName);
+                var posterUrl = await filmsLkPosterFinder
+                    .FindPosterUrlAsync(movie.Title, sinhalaTitle, movie.Year, ct)
+                    .ConfigureAwait(false);
+
+                if (!string.IsNullOrWhiteSpace(posterUrl))
+                {
+                    var downloaded = await posterDownloader.DownloadAsync(posterUrl, ct).ConfigureAwait(false);
+                    return (downloaded, "Poster saved from films.lk. OMDb had no usable poster.");
+                }
+            }
+            catch (PosterDownloadException ex)
+            {
+                logger.LogWarning(ex, "films.lk poster download failed for {MovieId}.", movie.Id);
+            }
+        }
+
+        return (null, omdbNotice);
     }
 
     /// <summary>

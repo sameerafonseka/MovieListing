@@ -611,6 +611,39 @@ public class MetadataPipelineTests
         }
     }
 
+    [Fact]
+    public async Task Sinhala_film_falls_back_to_films_lk_when_OMDb_poster_is_broken()
+    {
+        const string folderName = "Visal Adare  - විසල් ආදරේ (2024)";
+        const string videoName = "Visal Adare  - විසල් ආදරේ (2024).mp4";
+        using var temp = new TempDirectory();
+        await using var app = await TestApp.CreateAsync(temp);
+        app.Omdb.Details[FakeOmdbClient.SinhalaFilmId] = app.Omdb.Details[FakeOmdbClient.SinhalaFilmId] with
+        {
+            PosterUrl = "https://broken.test/missing.jpg"
+        };
+        app.FilmsLk.PosterUrls["Visal Adare"] = "https://posters.test/visal-lk.jpg";
+
+        var folder = TestApp.CreateMovieFolder(app.LibraryDirectory, folderName, videoName);
+        await AddFolderAsync(app);
+        await ScanAsync(app);
+
+        using (var scope = app.Services.CreateScope())
+        {
+            var catalog = scope.ServiceProvider.GetRequiredService<IMovieCatalogService>();
+            var movieId = (await catalog.SearchAsync(new MovieQuery())).Items.Single().Id;
+            var metadata = scope.ServiceProvider.GetRequiredService<IMovieMetadataService>();
+            var result = await metadata.FetchAsync(movieId, force: true);
+
+            Assert.Equal(FetchOutcome.Matched, result.Outcome);
+            Assert.Contains("films.lk", result.Notice);
+        }
+
+        Assert.True(File.Exists(Path.Combine(folder, "poster.jpg")));
+        Assert.Equal(StubPosterHandler.JpegBytes, await File.ReadAllBytesAsync(Path.Combine(folder, "poster.jpg")));
+        Assert.Contains("Visal Adare", app.FilmsLk.Queries);
+    }
+
     private static async Task<TestApp> TestAppReopenAsync(TempDirectory temp, FakeOmdbClient omdb)
     {
         // Reuse the same fake OMDb instance but start with a completely empty catalog database and settings.
