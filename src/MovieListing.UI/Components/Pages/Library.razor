@@ -191,6 +191,12 @@ else
                     @rating.ToDisplayName() <Icon Name="x" Size="14" />
                 </button>
             }
+            @foreach (var language in View.Languages.OrderBy(l => l, StringComparer.OrdinalIgnoreCase).ToList())
+            {
+                <button type="button" class="filter-chip" @onclick="() => RemoveLanguageAsync(language)" aria-label="Remove @language filter">
+                    @language <Icon Name="x" Size="14" />
+                </button>
+            }
             @foreach (var genre in View.Genres.OrderBy(g => g, StringComparer.OrdinalIgnoreCase).ToList())
             {
                 <button type="button" class="filter-chip" @onclick="() => RemoveGenreAsync(genre)" aria-label="Remove @genre filter">
@@ -559,6 +565,13 @@ else
     private async Task RemoveParentalAsync(ParentalRating rating)
     {
         View.ParentalRatings.Remove(rating);
+        View.PageSize = LibraryViewState.DefaultPageSize;
+        await ReloadResultsAsync();
+    }
+
+    private async Task RemoveLanguageAsync(string language)
+    {
+        View.Languages.Remove(language);
         View.PageSize = LibraryViewState.DefaultPageSize;
         await ReloadResultsAsync();
     }

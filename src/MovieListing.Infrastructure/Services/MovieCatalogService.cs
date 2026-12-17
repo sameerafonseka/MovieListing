@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using MovieListing.Core.Models;
 using MovieListing.Core.Services;
@@ -34,6 +35,30 @@ public sealed class MovieCatalogService(IDbContextFactory<MovieListingDbContext>
         {
             var ratings = query.ParentalRatings.ToList();
             filtered = filtered.Where(m => ratings.Contains(m.ParentalRating));
+        }
+
+        if (query.Languages.Count > 0)
+        {
+            var languages = query.Languages
+                .Select(l => l.Trim())
+                .Where(l => l.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            // A film matches when its comma-separated OMDb language list contains any selected language.
+            Expression<Func<Movie, bool>>? languageFilter = null;
+            foreach (var language in languages)
+            {
+                var pattern = $"%{language}%";
+                Expression<Func<Movie, bool>> clause = m =>
+                    m.Language != null && EF.Functions.Like(m.Language, pattern);
+                languageFilter = languageFilter is null ? clause : OrElse(languageFilter, clause);
+            }
+
+            if (languageFilter is not null)
+            {
+                filtered = filtered.Where(languageFilter);
+            }
         }
 
         if (query.YearFrom is { } yearFrom)
@@ -148,5 +173,19 @@ public sealed class MovieCatalogService(IDbContextFactory<MovieListingDbContext>
             .OrderBy(g => g)
             .ToListAsync(ct)
             .ConfigureAwait(false);
+    }
+
+    private static Expression<Func<T, bool>> OrElse<T>(Expression<Func<T, bool>> left, Expression<Func<T, bool>> right)
+    {
+        var parameter = Expression.Parameter(typeof(T), "x");
+        var replacer = new ParameterReplacer(parameter);
+        var body = Expression.OrElse(replacer.Visit(left.Body), replacer.Visit(right.Body));
+        return Expression.Lambda<Func<T, bool>>(body, parameter);
+    }
+
+    private sealed class ParameterReplacer(ParameterExpression parameter) : ExpressionVisitor
+    {
+        protected override Expression VisitParameter(ParameterExpression node) =>
+            node.Type == parameter.Type ? parameter : base.VisitParameter(node);
     }
 }

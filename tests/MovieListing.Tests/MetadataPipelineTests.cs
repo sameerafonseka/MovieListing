@@ -87,6 +87,9 @@ public class MetadataPipelineTests
             await AssertFilterCount(catalog, new MovieQuery { ParentalRatings = [ParentalRating.PG, ParentalRating.PG13] }, 0);
             await AssertFilterCount(catalog, new MovieQuery { Genres = ["Action"] }, 1);
             await AssertFilterCount(catalog, new MovieQuery { Genres = ["Comedy"] }, 0);
+            await AssertFilterCount(catalog, new MovieQuery { Languages = ["English"] }, 1);
+            await AssertFilterCount(catalog, new MovieQuery { Languages = ["Sinhala"] }, 0);
+            await AssertFilterCount(catalog, new MovieQuery { Languages = ["English", "Sinhala"] }, 1);
             await AssertFilterCount(catalog, new MovieQuery { YearFrom = 2025, YearTo = 2025 }, 1);
             await AssertFilterCount(catalog, new MovieQuery { MaxRuntimeMinutes = 120 }, 0);
             await AssertFilterCount(catalog, new MovieQuery { MaxRuntimeMinutes = 125 }, 1);
@@ -608,6 +611,9 @@ public class MetadataPipelineTests
             Assert.Equal("විසල් ආදරේ", movie.OriginalTitle);
             Assert.Equal("Visal Adare - විසල් ආදරේ", MovieListing.Core.Utilities.MovieTitleFormatter.Format(movie));
             await AssertFilterCount(catalog, new MovieQuery { Search = "විසල්" }, 1);
+            await AssertFilterCount(catalog, new MovieQuery { Languages = ["Sinhala"] }, 1);
+            await AssertFilterCount(catalog, new MovieQuery { Languages = ["Sinhala", "Hindi"] }, 1);
+            await AssertFilterCount(catalog, new MovieQuery { Languages = ["English", "Hindi"] }, 0);
         }
     }
 

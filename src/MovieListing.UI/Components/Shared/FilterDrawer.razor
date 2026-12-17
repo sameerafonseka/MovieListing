@@ -74,6 +74,21 @@
             </fieldset>
 
             <fieldset class="filter-group">
+                <legend>Language</legend>
+                <p class="filter-group__hint">Films matching any selected language are shown.</p>
+                <div class="chip-wrap">
+                    @foreach (var language in LanguageOptions)
+                    {
+                        <button type="button" class="chip @(_languages.Contains(language) ? "is-selected" : string.Empty)"
+                                aria-pressed="@(_languages.Contains(language) ? "true" : "false")"
+                                @onclick="() => ToggleLanguage(language)">
+                            @language
+                        </button>
+                    }
+                </div>
+            </fieldset>
+
+            <fieldset class="filter-group">
                 <legend>Genre</legend>
                 @if (GenreOptions.Count == 0)
                 {
@@ -150,6 +165,8 @@
 
     private static readonly ParentalRating[] OtherRatings = [ParentalRating.Unrated, ParentalRating.Unknown];
 
+    private static readonly string[] LanguageOptions = ["English", "Sinhala", "Hindi"];
+
     [Parameter, EditorRequired] public LibraryViewState State { get; set; } = default!;
     [Parameter] public IReadOnlyList<string> Genres { get; set; } = [];
     [Parameter] public EventCallback OnClose { get; set; }
@@ -158,6 +175,7 @@
 
     private double? _minRating;
     private readonly HashSet<ParentalRating> _parentals = [];
+    private readonly HashSet<string> _languages = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _genres = new(StringComparer.OrdinalIgnoreCase);
     private string _yearFromText = string.Empty;
     private string _yearToText = string.Empty;
@@ -171,7 +189,7 @@
         .ToList();
 
     private int _selectedCount =>
-        (_minRating.HasValue ? 1 : 0) + _parentals.Count + _genres.Count +
+        (_minRating.HasValue ? 1 : 0) + _parentals.Count + _languages.Count + _genres.Count +
         ((!string.IsNullOrWhiteSpace(_yearFromText) || !string.IsNullOrWhiteSpace(_yearToText)) ? 1 : 0) +
         (!string.IsNullOrWhiteSpace(_maxRuntime) ? 1 : 0);
 
@@ -179,6 +197,7 @@
     {
         _minRating = State.MinImdbRating;
         foreach (var rating in State.ParentalRatings) _parentals.Add(rating);
+        foreach (var language in State.Languages) _languages.Add(language);
         foreach (var genre in State.Genres) _genres.Add(genre);
         _yearFromText = State.YearFrom?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
         _yearToText = State.YearTo?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
@@ -190,6 +209,14 @@
         if (!_parentals.Remove(rating))
         {
             _parentals.Add(rating);
+        }
+    }
+
+    private void ToggleLanguage(string language)
+    {
+        if (!_languages.Remove(language))
+        {
+            _languages.Add(language);
         }
     }
 
@@ -236,6 +263,8 @@
         State.MinImdbRating = _minRating;
         State.ParentalRatings.Clear();
         foreach (var rating in _parentals) State.ParentalRatings.Add(rating);
+        State.Languages.Clear();
+        foreach (var language in _languages) State.Languages.Add(language);
         State.Genres.Clear();
         foreach (var genre in _genres) State.Genres.Add(genre);
         State.YearFrom = from;

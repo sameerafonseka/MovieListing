@@ -13,6 +13,7 @@ public sealed class LibraryViewState
     public string Search { get; set; } = string.Empty;
     public double? MinImdbRating { get; set; }
     public HashSet<ParentalRating> ParentalRatings { get; } = [];
+    public HashSet<string> Languages { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> Genres { get; } = new(StringComparer.OrdinalIgnoreCase);
     public int? YearFrom { get; set; }
     public int? YearTo { get; set; }
@@ -25,6 +26,7 @@ public sealed class LibraryViewState
     public int DrawerFilterCount =>
         (MinImdbRating.HasValue ? 1 : 0) +
         ParentalRatings.Count +
+        Languages.Count +
         Genres.Count +
         (YearFrom.HasValue || YearTo.HasValue ? 1 : 0) +
         (MaxRuntimeMinutes.HasValue ? 1 : 0);
@@ -39,6 +41,7 @@ public sealed class LibraryViewState
             Search = string.IsNullOrWhiteSpace(Search) ? null : Search.Trim(),
             MinImdbRating = MinImdbRating,
             ParentalRatings = ParentalRatings.ToList(),
+            Languages = Languages.ToList(),
             Genres = Genres.ToList(),
             YearFrom = YearFrom,
             YearTo = YearTo,
@@ -54,6 +57,7 @@ public sealed class LibraryViewState
         Search = string.Empty;
         MinImdbRating = null;
         ParentalRatings.Clear();
+        Languages.Clear();
         Genres.Clear();
         YearFrom = null;
         YearTo = null;

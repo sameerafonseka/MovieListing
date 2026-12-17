@@ -5,6 +5,7 @@ public sealed record MovieQuery
     public string? Search { get; init; }
     public double? MinImdbRating { get; init; }
     public IReadOnlyList<ParentalRating> ParentalRatings { get; init; } = [];
+    public IReadOnlyList<string> Languages { get; init; } = [];
     public IReadOnlyList<string> Genres { get; init; } = [];
     public int? YearFrom { get; init; }
     public int? YearTo { get; init; }
