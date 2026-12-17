@@ -12,7 +12,7 @@
                 }
                 @if (Movie.ParentalRating != ParentalRating.Unknown)
                 {
-                    <span class="cert-chip" title="US parental rating">@Movie.ParentalRating.ToDisplayName()</span>
+                    <span class="cert-chip" title="@Movie.ParentalRating.ToDescription()">@Movie.ParentalRating.ToDisplayName()</span>
                 }
             </div>
             @if (Movie.State != MetadataState.Matched)

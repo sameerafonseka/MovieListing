@@ -4,7 +4,6 @@
         <header class="filter-drawer__header">
             <div>
                 <h2 id="filter-drawer-title">Filters</h2>
-                <p>Narrow the shelf. Nothing changes until you apply.</p>
             </div>
             <button type="button" class="icon-btn" aria-label="Close filters" @onclick="Close" autofocus>
                 <Icon Name="x" />
@@ -19,7 +18,6 @@
 
             <fieldset class="filter-group">
                 <legend>IMDb rating</legend>
-                <p class="filter-group__hint">Show films rated at least this high.</p>
                 <div class="chip-wrap">
                     @foreach (var preset in RatingPresets)
                     {
@@ -34,48 +32,36 @@
 
             <fieldset class="filter-group">
                 <legend>Parental rating</legend>
-                <p class="filter-group__hint">US film and TV ratings from OMDb. Select several to include any of them; leave all unselected to include everything.</p>
-
-                <div class="filter-sublabel">Film</div>
                 <div class="chip-wrap">
                     @foreach (var rating in FilmRatings)
                     {
                         <button type="button" class="chip @(_parentals.Contains(rating) ? "is-selected" : string.Empty)"
                                 aria-pressed="@(_parentals.Contains(rating) ? "true" : "false")"
+                                title="@rating.ToDescription()"
+                                aria-label="@($"{rating.ToDisplayName()}: {rating.ToDescription()}")"
                                 @onclick="() => ToggleParental(rating)">
                             @rating.ToDisplayName()
                         </button>
                     }
                 </div>
 
-                <div class="filter-sublabel">Television</div>
-                <div class="chip-wrap">
-                    @foreach (var rating in TvRatings)
-                    {
-                        <button type="button" class="chip @(_parentals.Contains(rating) ? "is-selected" : string.Empty)"
-                                aria-pressed="@(_parentals.Contains(rating) ? "true" : "false")"
-                                @onclick="() => ToggleParental(rating)">
-                            @rating.ToDisplayName()
-                        </button>
-                    }
-                </div>
-
-                <div class="filter-sublabel">Other</div>
+                @* <div class="filter-sublabel">Other</div>
                 <div class="chip-wrap">
                     @foreach (var rating in OtherRatings)
                     {
                         <button type="button" class="chip @(_parentals.Contains(rating) ? "is-selected" : string.Empty)"
                                 aria-pressed="@(_parentals.Contains(rating) ? "true" : "false")"
+                                title="@rating.ToDescription()"
+                                aria-label="@($"{(rating == ParentalRating.Unrated ? "Not rated" : "Unknown")}: {rating.ToDescription()}")"
                                 @onclick="() => ToggleParental(rating)">
                             @(rating == ParentalRating.Unrated ? "Not rated" : "Unknown")
                         </button>
                     }
-                </div>
+                </div> *@
             </fieldset>
 
             <fieldset class="filter-group">
                 <legend>Language</legend>
-                <p class="filter-group__hint">Films matching any selected language are shown.</p>
                 <div class="chip-wrap">
                     @foreach (var language in LanguageOptions)
                     {
@@ -96,7 +82,6 @@
                 }
                 else
                 {
-                    <p class="filter-group__hint">Films matching any selected genre are shown.</p>
                     <div class="chip-wrap">
                         @foreach (var genre in GenreOptions)
                         {
@@ -159,9 +144,6 @@
 
     private static readonly ParentalRating[] FilmRatings =
         [ParentalRating.G, ParentalRating.PG, ParentalRating.PG13, ParentalRating.R, ParentalRating.NC17];
-
-    private static readonly ParentalRating[] TvRatings =
-        [ParentalRating.TVY, ParentalRating.TVY7, ParentalRating.TVG, ParentalRating.TVPG, ParentalRating.TV14, ParentalRating.TVMA];
 
     private static readonly ParentalRating[] OtherRatings = [ParentalRating.Unrated, ParentalRating.Unknown];
 

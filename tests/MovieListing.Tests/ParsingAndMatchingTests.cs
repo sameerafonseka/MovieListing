@@ -56,6 +56,21 @@ public class MovieNameParserTests
     {
         Assert.Equal(expected, ParentalRatings.Normalize(raw));
     }
+
+    [Fact]
+    public void ParentalRatings_Have_Tooltip_Descriptions()
+    {
+        foreach (var rating in ParentalRatings.All)
+        {
+            var description = rating.ToDescription();
+            Assert.False(string.IsNullOrWhiteSpace(description));
+            Assert.Contains("—", description);
+        }
+
+        Assert.Contains("all ages", ParentalRating.G.ToDescription(), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("age 7", ParentalRating.TVY7.ToDescription(), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("adults", ParentalRating.TVMA.ToDescription(), StringComparison.OrdinalIgnoreCase);
+    }
 }
 
 public class ImdbReferenceTests

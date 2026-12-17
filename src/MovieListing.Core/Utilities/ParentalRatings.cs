@@ -53,6 +53,23 @@ public static class ParentalRatings
         _ => "Unrated"
     };
 
+    public static string ToDescription(this ParentalRating rating) => rating switch
+    {
+        ParentalRating.G => "General Audiences — all ages admitted.",
+        ParentalRating.PG => "Parental Guidance Suggested — some material may not be suitable for children.",
+        ParentalRating.PG13 => "Parents Strongly Cautioned — some material may be inappropriate for children under 13.",
+        ParentalRating.R => "Restricted — under 17 requires an accompanying parent or adult guardian.",
+        ParentalRating.NC17 => "Adults Only — no one 17 and under admitted.",
+        ParentalRating.TVY => "All Children — appropriate for children of all ages.",
+        ParentalRating.TVY7 => "Directed to Older Children — suitable for children age 7 and older.",
+        ParentalRating.TVG => "General Audience — suitable for all ages.",
+        ParentalRating.TVPG => "Parental Guidance Suggested — may be unsuitable for younger children.",
+        ParentalRating.TV14 => "Parents Strongly Cautioned — may be unsuitable for children under 14.",
+        ParentalRating.TVMA => "Mature Audience Only — designed for adults and may be unsuitable for children under 17.",
+        ParentalRating.Unrated => "Not rated — no US rating is listed for this film.",
+        _ => "Unknown — OMDb has no rating for this title."
+    };
+
     public static IReadOnlyList<ParentalRating> All { get; } =
     [
         ParentalRating.G,

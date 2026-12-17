@@ -95,7 +95,7 @@ else
                 }
                 @if (movie.ParentalRating != ParentalRating.Unknown)
                 {
-                    <span class="cert-chip cert-chip--large" title="US parental rating">@movie.ParentalRating.ToDisplayName()</span>
+                    <span class="cert-chip cert-chip--large" title="@movie.ParentalRating.ToDescription()">@movie.ParentalRating.ToDisplayName()</span>
                 }
                 @if (!string.IsNullOrWhiteSpace(movie.Country))
                 {
