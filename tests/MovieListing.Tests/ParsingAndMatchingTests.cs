@@ -55,6 +55,44 @@ public class MovieNameParserTests
     }
 }
 
+public class ImdbReferenceTests
+{
+    [Theory]
+    [InlineData("tt0133093", "tt0133093")]
+    [InlineData("  TT0133093  ", "tt0133093")]
+    [InlineData("https://www.imdb.com/title/tt0133093/", "tt0133093")]
+    [InlineData("https://www.imdb.com/title/tt0133093/?ref_=fn_all_ttl_1", "tt0133093")]
+    [InlineData("https://m.imdb.com/title/tt0133093/", "tt0133093")]
+    [InlineData("imdb.com/title/tt0133093", "tt0133093")]
+    [InlineData("https://www.imdb.com/es/title/tt0133093/", "tt0133093")]
+    [InlineData("http://www.imdb.com/title/tt12345678/reference/", "tt12345678")]
+    public void TryParseImdbId_Accepts_Ids_And_Imdb_Title_Urls(string input, string expected)
+    {
+        Assert.True(ImdbReference.TryParseImdbId(input, out var id));
+        Assert.Equal(expected, id);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("The Matrix")]
+    [InlineData("tt123")]
+    [InlineData("https://www.imdb.com/name/nm0000206/")]
+    [InlineData("https://www.imdb.com/title/nm0000206/")]
+    [InlineData("nottt0133093")]
+    [InlineData("https://example.com/title/tt0133093/")]
+    public void TryParseImdbId_Rejects_Non_Title_References(string input)
+    {
+        Assert.False(ImdbReference.TryParseImdbId(input, out _));
+    }
+
+    [Fact]
+    public void GetTitleUrl_Builds_Canonical_Imdb_Link()
+    {
+        Assert.Equal("https://www.imdb.com/title/tt0133093/", ImdbReference.GetTitleUrl("TT0133093"));
+        Assert.Equal("https://www.imdb.com/", ImdbReference.GetTitleUrl("not-an-id"));
+    }
+}
+
 public class MetadataMatcherTests
 {
     private static OmdbSearchItem Item(string title, int? year, string id) => new(title, year, id, null);

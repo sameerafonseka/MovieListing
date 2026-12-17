@@ -11,7 +11,7 @@ A local-only film catalog for Windows, built with Blazor Server and .NET 10. Poi
   - `.movievault/movie.json` — MovieListing's own state: provider, timestamps, ownership hashes and backups.
 - Filter by minimum IMDb rating, one or more US parental ratings (or Not rated / Unknown), genre, release year range and maximum runtime.
 - Search by title, actor or director. Sort by title, IMDb rating, year, recently added or runtime.
-- Review uncertain matches instead of silently attaching the wrong film. **Fix match** searches OMDb manually.
+- Review uncertain matches instead of silently attaching the wrong film. **Fix match** searches OMDb manually, accepts a film title, a bare IMDb ID (`tt0133093`) or an IMDb title URL (`https://www.imdb.com/title/tt0133093/`), shows posters, and links every result to its IMDb page. OMDb short search records that omit a poster are checked against the full title record to fill in the artwork when available.
 - Existing `movie.nfo` or `poster.jpg` files are never overwritten silently. Choose **Use existing files** or **Back up & fetch from OMDb**; backups go to `.movievault/backups/<timestamp>/`.
 - Refresh or re-fetch individual films from the detail page.
 

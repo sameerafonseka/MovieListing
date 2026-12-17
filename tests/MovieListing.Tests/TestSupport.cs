@@ -125,6 +125,7 @@ internal sealed class FakeOmdbClient : IOmdbClient
     };
 
     public int SearchCalls { get; private set; }
+    public int DetailCalls { get; private set; }
 
     public Dictionary<string, OmdbMovie> Details { get; } = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -204,6 +205,7 @@ internal sealed class FakeOmdbClient : IOmdbClient
 
     public Task<OmdbMovie> GetByImdbIdAsync(string apiKey, string imdbId, CancellationToken ct = default)
     {
+        DetailCalls++;
         if (Details.TryGetValue(imdbId, out var movie))
         {
             return Task.FromResult(movie);

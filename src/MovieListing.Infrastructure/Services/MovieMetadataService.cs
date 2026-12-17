@@ -33,20 +33,44 @@ public sealed class MovieMetadataService(
             throw new InvalidOperationException("Add an OMDb API key in Settings before searching.");
         }
 
+        var trimmed = query.Trim();
+
+        // An IMDb ID (tt...) or an IMDb title link goes straight to that exact film. The year field is ignored.
+        if (ImdbReference.TryParseImdbId(trimmed, out var imdbId))
+        {
+            try
+            {
+                var direct = await omdb.GetByImdbIdAsync(apiKey, imdbId, ct).ConfigureAwait(false);
+                return [new MovieCandidate(direct.ImdbId, direct.Title, ParseYear(direct.Year), direct.PosterUrl)];
+            }
+            catch (OmdbException ex) when (ex.Kind == OmdbErrorKind.NotFound)
+            {
+                return [];
+            }
+        }
+
+        if (LooksLikeInvalidImdbReference(trimmed))
+        {
+            throw new InvalidOperationException(
+                "That IMDb reference isn't a valid film title. Use an ID like tt0133093 or a link like https://www.imdb.com/title/tt0133093/.");
+        }
+
         IReadOnlyList<OmdbSearchItem> results;
         try
         {
-            results = await omdb.SearchAsync(apiKey, query, year, ct).ConfigureAwait(false);
+            results = await omdb.SearchAsync(apiKey, trimmed, year, ct).ConfigureAwait(false);
         }
         catch (OmdbException ex) when (ex.Kind == OmdbErrorKind.NotFound)
         {
             results = [];
         }
 
-        return results
-            .Take(12)
+        var candidates = results
+            .Take(10)
             .Select(r => new MovieCandidate(r.ImdbId, r.Title, r.Year, r.PosterUrl))
             .ToList();
+
+        return await EnrichPostersAsync(candidates, apiKey, ct).ConfigureAwait(false);
     }
 
     public async Task<MetadataApplyResult> FetchAsync(Guid movieId, bool force, string? imdbIdOverride = null, CancellationToken ct = default)
@@ -152,6 +176,7 @@ public sealed class MovieMetadataService(
                     .Take(8)
                     .Select(c => new MovieCandidate(c.Item.ImdbId, c.Item.Title, c.Item.Year, c.Item.PosterUrl))
                     .ToList();
+                reviewCandidates = (await EnrichPostersAsync(reviewCandidates, apiKey, ct).ConfigureAwait(false)).ToList();
 
                 movie.State = MetadataState.NeedsReview;
                 movie.ErrorMessage = null;
@@ -472,6 +497,82 @@ public sealed class MovieMetadataService(
         return MetadataApplyResult.Matched("Existing NFO kept. Poster checked.", notice);
     }
 
+    /// <summary>
+    /// OMDb's short search records sometimes omit the poster even when the full title record has one.
+    /// Fill those gaps with a detail lookup so match results and review cards can show actual artwork.
+    /// </summary>
+    private async Task<IReadOnlyList<MovieCandidate>> EnrichPostersAsync(IReadOnlyList<MovieCandidate> candidates, string apiKey, CancellationToken ct)
+    {
+        if (candidates.Count == 0)
+        {
+            return candidates;
+        }
+
+        var enriched = new List<MovieCandidate>(candidates.Count);
+        for (var i = 0; i < candidates.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var candidate = candidates[i];
+            if (!string.IsNullOrWhiteSpace(candidate.PosterUrl))
+            {
+                enriched.Add(candidate);
+                continue;
+            }
+
+            try
+            {
+                var detail = await omdb.GetByImdbIdAsync(apiKey, candidate.ImdbId, ct).ConfigureAwait(false);
+                enriched.Add(new MovieCandidate(
+                    string.IsNullOrWhiteSpace(detail.ImdbId) ? candidate.ImdbId : detail.ImdbId,
+                    string.IsNullOrWhiteSpace(detail.Title) ? candidate.Title : detail.Title,
+                    ParseYear(detail.Year) ?? candidate.Year,
+                    detail.PosterUrl));
+            }
+            catch (OmdbException ex)
+            {
+                enriched.Add(candidate);
+                if (ex.Kind is OmdbErrorKind.InvalidApiKey or OmdbErrorKind.RateLimited)
+                {
+                    // No point spending the remaining quota on poster lookups.
+                    for (var j = i + 1; j < candidates.Count; j++)
+                    {
+                        enriched.Add(candidates[j]);
+                    }
+
+                    break;
+                }
+            }
+        }
+
+        return enriched;
+    }
+
+    private static bool LooksLikeInvalidImdbReference(string value)
+    {
+        var trimmed = value.Trim();
+        if (trimmed.Contains("imdb.com", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return trimmed.StartsWith("tt", StringComparison.OrdinalIgnoreCase) &&
+               trimmed.Length > 2 &&
+               trimmed[2..].All(char.IsAsciiDigit);
+    }
+
+    private static int? ParseYear(string? value)
+    {
+        if (!string.IsNullOrWhiteSpace(value) &&
+            value.Trim().Length >= 4 &&
+            int.TryParse(value.Trim().AsSpan(0, 4), out var year) &&
+            year is >= 1870 and <= 2200)
+        {
+            return year;
+        }
+
+        return null;
+    }
+
     private async Task<IReadOnlyList<OmdbSearchItem>> SearchWithFallbackAsync(string apiKey, string title, int? year, CancellationToken ct)
     {
         try
@@ -504,19 +605,11 @@ public sealed class MovieMetadataService(
 
     private static MovieMetadata Map(OmdbMovie omdb)
     {
-        int? year = null;
-        if (!string.IsNullOrWhiteSpace(omdb.Year) &&
-            omdb.Year.Length >= 4 &&
-            int.TryParse(omdb.Year.AsSpan(0, 4), out var parsedYear))
-        {
-            year = parsedYear;
-        }
-
         return new MovieMetadata
         {
             Title = omdb.Title.Trim(),
             OriginalTitle = omdb.OriginalTitle,
-            Year = year,
+            Year = ParseYear(omdb.Year),
             Premiered = omdb.Released,
             RuntimeMinutes = omdb.RuntimeMinutes,
             Plot = omdb.Plot,

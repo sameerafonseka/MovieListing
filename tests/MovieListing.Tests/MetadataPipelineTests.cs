@@ -156,6 +156,108 @@ public class MetadataPipelineTests
     }
 
     [Fact]
+    public async Task Match_Search_Accepts_Imdb_Ids_And_Title_Links_And_Returns_A_Poster()
+    {
+        using var temp = new TempDirectory();
+        await using var app = await TestApp.CreateAsync(temp);
+        using var scope = app.Services.CreateScope();
+        var metadata = scope.ServiceProvider.GetRequiredService<IMovieMetadataService>();
+
+        // A bare ID; the supplied year is ignored for an exact IMDb lookup.
+        var byId = await metadata.SearchAsync("tt1000001", 1999);
+        var idResult = Assert.Single(byId);
+        Assert.Equal(FakeOmdbClient.BallerinaId, idResult.ImdbId);
+        Assert.Equal("Ballerina", idResult.Title);
+        Assert.Equal(2025, idResult.Year);
+        Assert.Equal("https://posters.test/ballerina.jpg", idResult.PosterUrl);
+        Assert.Equal(0, app.Omdb.SearchCalls);
+        Assert.Equal(1, app.Omdb.DetailCalls);
+
+        // A full IMDb title URL with a tracking query string, including uppercase TT.
+        var byUrl = await metadata.SearchAsync("https://www.imdb.com/title/tt2000002/?ref_=fn_all_ttl_1", null);
+        var urlResult = Assert.Single(byUrl);
+        Assert.Equal(FakeOmdbClient.ExistingFilmId, urlResult.ImdbId);
+        Assert.Equal("Existing Film", urlResult.Title);
+        Assert.Equal(2024, urlResult.Year);
+        Assert.Equal("https://posters.test/existing.jpg", urlResult.PosterUrl);
+        Assert.Equal(0, app.Omdb.SearchCalls);
+        Assert.Equal(2, app.Omdb.DetailCalls);
+
+        var upper = await metadata.SearchAsync("  TT3000003  ", 1800);
+        Assert.Equal(FakeOmdbClient.PosterClashId, Assert.Single(upper).ImdbId);
+        Assert.Equal(0, app.Omdb.SearchCalls);
+
+        // Valid IMDb reference, but OMDb has no such title.
+        Assert.Empty(await metadata.SearchAsync("https://www.imdb.com/title/tt9999999/", null));
+
+        // An IMDb person link and a malformed tt ID are rejected with an explanatory message instead of a title search.
+        var personLink = await Assert.ThrowsAsync<InvalidOperationException>(() => metadata.SearchAsync("https://www.imdb.com/name/nm0000206/", null));
+        Assert.Contains("tt0133093", personLink.Message);
+        var malformedId = await Assert.ThrowsAsync<InvalidOperationException>(() => metadata.SearchAsync("tt123", null));
+        Assert.Contains("IMDb", malformedId.Message);
+        Assert.Equal(0, app.Omdb.SearchCalls);
+    }
+
+    [Fact]
+    public async Task Match_Search_Fills_Missing_Posters_From_Full_OMDb_Details()
+    {
+        using var temp = new TempDirectory();
+        await using var app = await TestApp.CreateAsync(temp);
+        // OMDb's short search record has no poster; the full detail record does.
+        app.Omdb.SearchResults["Poster Clash"] = [new OmdbSearchItem("Poster Clash", 2023, FakeOmdbClient.PosterClashId, null)];
+
+        using var scope = app.Services.CreateScope();
+        var metadata = scope.ServiceProvider.GetRequiredService<IMovieMetadataService>();
+        var results = await metadata.SearchAsync("Poster Clash", 2023);
+
+        var candidate = Assert.Single(results);
+        Assert.Equal(FakeOmdbClient.PosterClashId, candidate.ImdbId);
+        Assert.Equal("https://posters.test/clash.jpg", candidate.PosterUrl);
+        Assert.Equal(1, app.Omdb.SearchCalls);
+        Assert.Equal(1, app.Omdb.DetailCalls);
+    }
+
+    [Fact]
+    public async Task Auto_Review_Candidates_Are_Enriched_With_Posters_From_Details()
+    {
+        using var temp = new TempDirectory();
+        await using var app = await TestApp.CreateAsync(temp);
+        TestApp.CreateMovieFolder(app.LibraryDirectory, BallerinaFolder, BallerinaVideo);
+        await AddFolderAsync(app);
+        await ScanAsync(app);
+
+        // Two indistinguishable search results force the review queue; only one has a detailed poster record.
+        app.Omdb.SearchResults["Ballerina"] =
+        [
+            new OmdbSearchItem("Ballerina", 2025, FakeOmdbClient.BallerinaId, null),
+            new OmdbSearchItem("Ballerina", 2025, "tt1000404", null)
+        ];
+
+        using var scope = app.Services.CreateScope();
+        var catalog = scope.ServiceProvider.GetRequiredService<IMovieCatalogService>();
+        var metadata = scope.ServiceProvider.GetRequiredService<IMovieMetadataService>();
+        var movieId = (await catalog.SearchAsync(new MovieQuery())).Items.Single().Id;
+
+        var result = await metadata.FetchAsync(movieId, force: true);
+        Assert.Equal(FetchOutcome.NeedsReview, result.Outcome);
+
+        var movie = await catalog.GetMovieAsync(movieId);
+        var candidates = CandidateList.Deserialize(movie!.CandidatesJson);
+        Assert.Equal(2, candidates.Count);
+
+        var withPoster = candidates.Single(c => c.ImdbId == FakeOmdbClient.BallerinaId);
+        Assert.Equal("https://posters.test/ballerina.jpg", withPoster.PosterUrl);
+        Assert.Equal(2, app.Omdb.DetailCalls); // one successful detail lookup and one "not found" for the unknown ID
+
+        // Selecting the reviewed IMDb ID applies it directly, without repeating the title search.
+        var searchesBeforeApply = app.Omdb.SearchCalls;
+        var applied = await metadata.FetchAsync(movieId, force: true, withPoster.ImdbId);
+        Assert.Equal(FetchOutcome.Matched, applied.Outcome);
+        Assert.Equal(searchesBeforeApply, app.Omdb.SearchCalls);
+        Assert.Equal(FakeOmdbClient.BallerinaId, (await catalog.GetMovieAsync(movieId))!.ImdbId);
+    }
+
+    [Fact]
     public async Task Existing_Nfo_Is_Never_Overwritten_And_Can_Be_Kept_Or_Replaced_With_Backup()
     {
         using var temp = new TempDirectory();

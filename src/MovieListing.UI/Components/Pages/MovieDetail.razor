@@ -101,6 +101,14 @@ else
                 {
                     <span class="detail-fact detail-fact--muted">@movie.Country</span>
                 }
+                @if (!string.IsNullOrWhiteSpace(movie.ImdbId))
+                {
+                    <a class="detail-fact detail-fact--link" href="@ImdbReference.GetTitleUrl(movie.ImdbId)"
+                       target="_blank" rel="noopener noreferrer" title="Open this film on IMDb in a new tab">
+                        <span>View on IMDb</span>
+                        <Icon Name="external" Size="14" />
+                    </a>
+                }
             </div>
 
             @if (!string.IsNullOrWhiteSpace(movie.Plot))
@@ -194,13 +202,23 @@ else
                         <div class="candidate-list">
                             @foreach (var candidate in candidates)
                             {
+                                var candidateImdbUrl = ImdbReference.GetTitleUrl(candidate.ImdbId);
                                 <article class="candidate-card">
                                     <div class="candidate-card__poster">
                                         <PosterImage Src="@candidate.PosterUrl" Title="@candidate.Title" Note="" />
                                     </div>
                                     <div class="candidate-card__info">
                                         <h3>@candidate.Title</h3>
-                                        <p>@(candidate.Year?.ToString() ?? "Year unknown")</p>
+                                        <p>
+                                            <span>@(candidate.Year?.ToString() ?? "Year unknown")</span>
+                                            <span class="meta-sep" aria-hidden="true"></span>
+                                            <span class="mono-id">@candidate.ImdbId</span>
+                                        </p>
+                                        <a class="imdb-link imdb-link--compact" href="@candidateImdbUrl" target="_blank" rel="noopener noreferrer"
+                                           title="Open this film on IMDb in a new tab" aria-label="Open @candidate.Title on IMDb in a new tab">
+                                            <span class="imdb-link__url">@candidateImdbUrl</span>
+                                            <Icon Name="external" Size="13" />
+                                        </a>
                                     </div>
                                     <button type="button" class="btn btn--secondary btn--compact" disabled="@busy" @onclick="() => ApplyCandidateAsync(candidate)">
                                         @if (_applyingImdbId == candidate.ImdbId)

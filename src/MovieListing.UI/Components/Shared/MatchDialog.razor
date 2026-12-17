@@ -7,7 +7,8 @@
             <div>
                 <h2 id="match-dialog-title" class="modal-card__title">Fix match</h2>
                 <p class="modal-card__body">
-                    Searching for <strong>@Movie.Title</strong>. Pick the OMDb result that belongs to this folder.
+                    Searching for <strong>@Movie.Title</strong>. Pick the OMDb result that belongs to this folder,
+                    or search by IMDb ID or IMDb title link.
                 </p>
             </div>
             <button type="button" class="icon-btn" aria-label="Close match search" @onclick="Close" autofocus>
@@ -17,12 +18,14 @@
 
         <form class="match__search" @onsubmit="SearchAsync" @onsubmit:preventDefault="true">
             <label class="field match__search-title">
-                <span>Title</span>
-                <input type="text" class="input" @bind="_query" placeholder="Film title" autocomplete="off" spellcheck="false" />
+                <span>@(IsImdbQuery ? "IMDb reference" : "Title, IMDb ID or IMDb link")</span>
+                <input type="text" class="input" @bind="_query" @bind:event="oninput"
+                       placeholder="Film title, tt0133093 or https://www.imdb.com/title/tt0133093/" autocomplete="off" spellcheck="false" />
             </label>
             <label class="field match__search-year">
                 <span>Year</span>
-                <input type="number" class="input" @bind="_yearText" placeholder="Any" inputmode="numeric" />
+                <input type="number" class="input" @bind="_yearText" placeholder="Any" inputmode="numeric"
+                       disabled="@IsImdbQuery" title="@(IsImdbQuery ? "Year is ignored when searching by IMDb ID or link" : null)" />
             </label>
             <button type="submit" class="btn btn--primary match__search-btn" disabled="@(_searching || _applyingId is not null)">
                 @if (_searching)
@@ -36,6 +39,11 @@
                 Search
             </button>
         </form>
+
+        <p class="match__helper">
+            <Icon Name="info" Size="15" />
+            <span>Search by film title, or paste an IMDb ID (<code>tt…</code>) or an IMDb title URL to jump straight to that film. The year is only used for title searches.</span>
+        </p>
 
         @if (IsBlocked)
         {
@@ -57,7 +65,7 @@
                 <div class="match__empty">
                     <Icon Name="search" Size="24" />
                     <strong>No OMDb results</strong>
-                    <span>Try a shorter title or clear the year.</span>
+                    <span>Try another title, clear the year, or paste an IMDb ID / IMDb title link.</span>
                 </div>
             }
             else
@@ -65,20 +73,29 @@
                 @foreach (var candidate in _results)
                 {
                     var isCurrent = string.Equals(candidate.ImdbId, Movie.ImdbId, StringComparison.OrdinalIgnoreCase);
+                    var imdbUrl = ImdbReference.GetTitleUrl(candidate.ImdbId);
                     <article class="match-result @(isCurrent ? "is-current" : string.Empty)">
                         <div class="match-result__poster">
                             <PosterImage Src="@candidate.PosterUrl" Title="@candidate.Title" Note="" />
                         </div>
                         <div class="match-result__info">
-                            <h3>@candidate.Title</h3>
-                            <p>
-                                <span>@(candidate.Year?.ToString() ?? "Year unknown")</span>
-                                <span class="mono-id">@candidate.ImdbId</span>
+                            <div class="match-result__heading">
+                                <h3>@candidate.Title</h3>
                                 @if (isCurrent)
                                 {
                                     <span class="mini-badge">Current match</span>
                                 }
+                            </div>
+                            <p class="match-result__meta">
+                                <span>@(candidate.Year?.ToString() ?? "Year unknown")</span>
+                                <span class="meta-sep" aria-hidden="true"></span>
+                                <span class="mono-id">@candidate.ImdbId</span>
                             </p>
+                            <a class="imdb-link" href="@imdbUrl" target="_blank" rel="noopener noreferrer"
+                               title="Open this film on IMDb in a new tab" aria-label="Open @candidate.Title on IMDb in a new tab">
+                                <span class="imdb-link__url">@imdbUrl</span>
+                                <Icon Name="external" Size="13" />
+                            </a>
                         </div>
                         <button type="button" class="btn btn--secondary btn--compact" disabled="@(IsBlocked || _applyingId is not null)"
                                 @onclick="() => ApplyAsync(candidate)">
@@ -109,6 +126,8 @@
     private string? _applyingId;
     private string? _error;
 
+    private bool IsImdbQuery => ImdbReference.TryParseImdbId(_query, out _);
+
     protected override async Task OnInitializedAsync()
     {
         _query = Movie.Title;
@@ -127,12 +146,13 @@
         _hasSearched = false;
         if (string.IsNullOrWhiteSpace(_query))
         {
-            _error = "Enter a film title to search.";
+            _error = "Enter a film title, an IMDb ID, or an IMDb title link.";
             return;
         }
 
         int? year = null;
-        if (!string.IsNullOrWhiteSpace(_yearText))
+        // An IMDb ID/URL identifies one exact title, so the year field is ignored for that lookup.
+        if (!IsImdbQuery && !string.IsNullOrWhiteSpace(_yearText))
         {
             if (!int.TryParse(_yearText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) || parsed < 1888 || parsed > 2200)
             {
