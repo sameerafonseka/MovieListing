@@ -6,10 +6,15 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
-      release_tag:
-        description: 'Create a GitHub Release with this tag (e.g. v1.0.0). Leave empty to only upload build artifacts.'
-        required: false
-        type: string
+      bump:
+        description: 'Semantic version bump (the first release starts at v1.0.0)'
+        required: true
+        default: patch
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
 
 permissions:
   contents: write
@@ -35,6 +40,39 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Determine release version
+        id: version
+        shell: pwsh
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $tag = $env:GITHUB_REF_NAME
+          } else {
+            git fetch --tags --force --quiet
+            $tags = @(git tag --list 'v*' | Where-Object { $_ -match '^v\d+\.\d+\.\d+$' })
+            $latest = $tags | Sort-Object { [version]($_.Substring(1)) } | Select-Object -Last 1
+            if (-not $latest) {
+              $tag = 'v1.0.0'
+            } else {
+              $version = [version]($latest.Substring(1))
+              $major = $version.Major
+              $minor = $version.Minor
+              $patch = $version.Build
+              switch ($env:BUMP) {
+                'major' { $major += 1; $minor = 0; $patch = 0 }
+                'minor' { $minor += 1; $patch = 0 }
+                default { $patch += 1 }
+              }
+              $tag = "v$major.$minor.$patch"
+            }
+          }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          Write-Host "Release version: $tag"
 
       - name: Set up .NET
         uses: actions/setup-dotnet@v4
@@ -56,6 +94,13 @@ jobs:
           Compress-Archive -Path artifacts\server\* -DestinationPath artifacts\MovieListing.Server-win-x64.zip -Force
           Compress-Archive -Path artifacts\desktop\* -DestinationPath artifacts\MovieListing.Desktop-win-x64.zip -Force
 
+      - name: Create version tag
+        if: github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          git tag ${{ steps.version.outputs.tag }}
+          git push origin ${{ steps.version.outputs.tag }}
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -63,9 +108,10 @@ jobs:
           path: artifacts/*.zip
 
       - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || inputs.release_tag }}
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           files: artifacts/*.zip
           generate_release_notes: true

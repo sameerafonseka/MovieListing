@@ -60,7 +60,7 @@ git tag v1.0.0
 git push origin v1.0.0
 ```
 
-You can also run the workflow manually from the repository's **Actions** tab: enter a release tag such as `v1.0.0` in the `release_tag` field to create the release, or leave it empty to only download the zips as workflow artifacts.
+You can also run the workflow manually from the repository's **Actions** tab without creating a tag first. Choose the semantic version bump (`patch`, `minor`, or `major`); the workflow reads the existing `v*` release tags, computes and pushes the next version, and creates the release. The first release starts at `v1.0.0`.
 
 ## Jellyfin and Plex
 
