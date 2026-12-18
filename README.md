@@ -20,8 +20,9 @@ A local-only film catalog for Windows, built with Blazor Server and .NET 10. Poi
 - Windows 10 or 11
 - [.NET 10 SDK](https://dotnet.microsoft.com/download) (the project also builds with a newer SDK that can target .NET 10)
 - An OMDb API key: <https://www.omdbapi.com/apikey.aspx>
+- To build the desktop host: the .NET MAUI Windows workload (`dotnet workload install maui-windows`). Running the published desktop app also requires the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) (already present on Windows 11).
 
-No streaming or playback is included. The app listens only on `http://127.0.0.1:5187` and has no accounts or network sharing.
+No streaming or playback is included. The web app listens only on `http://127.0.0.1:5187` and has no accounts or network sharing.
 
 ## Run
 
@@ -33,9 +34,19 @@ Then open <http://127.0.0.1:5187>.
 
 On first launch:
 
-1. Open **Settings**, create a library (for example `Movies`), then add your film folder (for example `D:\Films`) to it, or use the suggested folder shown for this PC (`D:\Films` by default in `appsettings.json`).
+1. Open **Settings**, create a library (for example `Movies`), then add your film folder (for example `D:\Films`) to it, or use the suggested folder shown for this PC (`D:\Films` by default).
 2. Paste your OMDb API key and select **Test key**, then **Save key**.
 3. Return to **All films** or open your library from the left sidebar and select **Scan & fetch info**.
+
+### Desktop app
+
+```powershell
+dotnet run --project src\MovieListing.Desktop
+```
+
+`MovieListing.Desktop` is a .NET MAUI Blazor Hybrid Windows app that reuses the same `MovieListing.UI` components and `MovieListing.Infrastructure` services as the web host. It needs no local web server or port; posters are served in-process through `BlazorWebView`'s web-resource interception.
+
+By default it shares `catalog.db` and the DPAPI-protected OMDb key in `%LOCALAPPDATA%\MovieListing` with the web app, so libraries you already created appear in both. Avoid running a scan or fetch in both hosts at the same time. The desktop host also reads `MovieListing__DefaultLibraryPath` (default `D:\Films`), `MovieListing__AppDataDirectory` and `MovieListing__OmdbBaseUrl` from the environment.
 
 ## Jellyfin and Plex
 
@@ -94,15 +105,16 @@ src/
   MovieListing.Infrastructure/  SQLite/EF Core, scanner, OMDb client, NFO writer/reader, file ownership, job runner
   MovieListing.UI/              Razor Class Library: pages, shared components, styles, local fonts
   MovieListing.Server/          Blazor Web App host, poster endpoint, local settings
+  MovieListing.Desktop/         .NET MAUI Blazor Hybrid Windows desktop host
 tests/
   MovieListing.Tests/           Parser, matcher, NFO, file ownership and metadata pipeline tests
 ```
 
-The UI and core services are kept separate from the web host so a future .NET MAUI Blazor Hybrid Windows app can reference `MovieListing.UI` and register the same services. Host-specific pieces are abstracted:
+The UI and core services are kept separate from the hosts so both the web app and the .NET MAUI Blazor Hybrid Windows app reference `MovieListing.UI` and register the same services. Host-specific pieces are abstracted:
 
-- `IPosterUrlProvider` — web host streams `/posters/{id}`; a hybrid host can return a local file URL/provider.
-- `IFileSystemService` — folder browsing and opening Explorer.
-- `LibraryViewState` — scoped per browser circuit today; singleton in a desktop host.
+- `IPosterUrlProvider` — the web host streams `/posters/{id}`; the desktop host answers private `https://posters.movielisting.invalid/...` URLs in-process through `BlazorWebView.WebResourceRequested`.
+- `IFileSystemService` — folder browsing and opening Explorer (the shared Windows implementation works in both hosts).
+- `LibraryViewState` — scoped per browser circuit in the web host; singleton in the desktop host.
 - `ISettingsService` / `MovieListingOptions` — app data paths can be redirected by any host.
 
 ## Tests

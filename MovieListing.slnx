@@ -4,6 +4,7 @@
     <Project Path="src/MovieListing.Infrastructure/MovieListing.Infrastructure.csproj" />
     <Project Path="src/MovieListing.UI/MovieListing.UI.csproj" />
     <Project Path="src/MovieListing.Server/MovieListing.Server.csproj" />
+    <Project Path="src/MovieListing.Desktop/MovieListing.Desktop.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/MovieListing.Tests/MovieListing.Tests.csproj" />
