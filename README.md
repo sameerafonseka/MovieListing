@@ -48,6 +48,20 @@ dotnet run --project src\MovieListing.Desktop
 
 By default it shares `catalog.db` and the DPAPI-protected OMDb key in `%LOCALAPPDATA%\MovieListing` with the web app, so libraries you already created appear in both. Avoid running a scan or fetch in both hosts at the same time. The desktop host also reads `MovieListing__DefaultLibraryPath` (default `D:\Films`), `MovieListing__AppDataDirectory` and `MovieListing__OmdbBaseUrl` from the environment.
 
+## Releases
+
+Pushing a version tag (for example `v1.0.0`) runs the `Release` GitHub Actions workflow, which tests the solution, publishes self-contained `win-x64` builds for both the web and desktop apps, uploads them as workflow artifacts, and attaches these zips to a GitHub Release:
+
+- `MovieListing.Server-win-x64.zip` — extract and run `MovieListing.Server.exe`, then open <http://127.0.0.1:5187>.
+- `MovieListing.Desktop-win-x64.zip` — extract and run `MovieListing.Desktop.exe`. No .NET install is needed; the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) is required. These builds are unsigned, so Windows SmartScreen may ask for confirmation on first launch.
+
+```powershell
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+You can also run the workflow manually from the repository's **Actions** tab to download the zips as artifacts without creating a release.
+
 ## Jellyfin and Plex
 
 The files written to each film folder are deliberately standard:
