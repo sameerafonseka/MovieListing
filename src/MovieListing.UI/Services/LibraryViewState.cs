@@ -9,8 +9,12 @@ namespace MovieListing.UI.Services;
 public sealed class LibraryViewState
 {
     public const int DefaultPageSize = 60;
+    public const int MinPosterSize = 140;
+    public const int MaxPosterSize = 320;
+    public const int DefaultPosterSize = 210;
 
     public Guid? LibraryId { get; set; }
+    public int PosterSize { get; set; } = DefaultPosterSize;
     public string Search { get; set; } = string.Empty;
     public double? MinImdbRating { get; set; }
     public HashSet<ParentalRating> ParentalRatings { get; } = [];
