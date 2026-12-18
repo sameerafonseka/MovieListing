@@ -90,6 +90,15 @@ public class MetadataPipelineTests
             await AssertFilterCount(catalog, new MovieQuery { Languages = ["English"] }, 1);
             await AssertFilterCount(catalog, new MovieQuery { Languages = ["Sinhala"] }, 0);
             await AssertFilterCount(catalog, new MovieQuery { Languages = ["English", "Sinhala"] }, 1);
+            await AssertFilterCount(catalog, new MovieQuery { SexNuditySeverities = [ContentSeverity.None] }, 1);
+            await AssertFilterCount(catalog, new MovieQuery { SexNuditySeverities = [ContentSeverity.Mild, ContentSeverity.Moderate] }, 0);
+            await AssertFilterCount(catalog, new MovieQuery { ViolenceSeverities = [ContentSeverity.Severe] }, 1);
+            await AssertFilterCount(catalog, new MovieQuery { ViolenceSeverities = [ContentSeverity.Mild] }, 0);
+            await AssertFilterCount(catalog, new MovieQuery
+            {
+                SexNuditySeverities = [ContentSeverity.None],
+                ViolenceSeverities = [ContentSeverity.Severe]
+            }, 1);
             await AssertFilterCount(catalog, new MovieQuery { YearFrom = 2025, YearTo = 2025 }, 1);
             await AssertFilterCount(catalog, new MovieQuery { MaxRuntimeMinutes = 120 }, 0);
             await AssertFilterCount(catalog, new MovieQuery { MaxRuntimeMinutes = 125 }, 1);
@@ -101,6 +110,8 @@ public class MetadataPipelineTests
             Assert.Equal("OMDb", movie.Source);
             Assert.Equal("R", movie.RatedRaw);
             Assert.Equal("poster.jpg", movie.PosterFileName);
+            Assert.Equal(ContentSeverity.None, movie.SexNuditySeverity);
+            Assert.Equal(ContentSeverity.Severe, movie.ViolenceSeverity);
         }
 
         // A second scan is idempotent and leaves saved metadata alone.
@@ -648,6 +659,48 @@ public class MetadataPipelineTests
         Assert.True(File.Exists(Path.Combine(folder, "poster.jpg")));
         Assert.Equal(StubPosterHandler.JpegBytes, await File.ReadAllBytesAsync(Path.Combine(folder, "poster.jpg")));
         Assert.Contains("Visal Adare", app.FilmsLk.Queries);
+    }
+
+    [Fact]
+    public async Task Normal_fetch_backfills_Parents_Guide_for_already_matched_films()
+    {
+        using var temp = new TempDirectory();
+        await using var app = await TestApp.CreateAsync(temp);
+        app.ParentsGuide.Guides.Remove(FakeOmdbClient.BallerinaId);
+        TestApp.CreateMovieFolder(app.LibraryDirectory, BallerinaFolder, BallerinaVideo);
+        await AddFolderAsync(app);
+        await ScanAsync(app);
+
+        Guid movieId;
+        using (var scope = app.Services.CreateScope())
+        {
+            var catalog = scope.ServiceProvider.GetRequiredService<IMovieCatalogService>();
+            movieId = (await catalog.SearchAsync(new MovieQuery())).Items.Single().Id;
+            var metadata = scope.ServiceProvider.GetRequiredService<IMovieMetadataService>();
+
+            Assert.Equal(FetchOutcome.Matched, (await metadata.FetchAsync(movieId, force: true)).Outcome);
+
+            var before = await catalog.GetMovieAsync(movieId);
+            Assert.Equal(ContentSeverity.Unknown, before!.SexNuditySeverity);
+            Assert.Equal(ContentSeverity.Unknown, before.ViolenceSeverity);
+            Assert.Null(before.ParentsGuideFetchedUtc);
+
+            // The next normal pass (as run by Scan & fetch info) fills in the guide without refetching OMDb details.
+            var searchesBefore = app.Omdb.SearchCalls;
+            app.ParentsGuide.Guides[FakeOmdbClient.BallerinaId] =
+                new ParentsGuideRatings(ContentSeverity.None, ContentSeverity.Severe);
+
+            var backfill = await metadata.FetchAsync(movieId, force: false);
+            Assert.Equal(FetchOutcome.Matched, backfill.Outcome);
+            Assert.Equal(searchesBefore, app.Omdb.SearchCalls);
+
+            var after = await catalog.GetMovieAsync(movieId);
+            Assert.Equal(ContentSeverity.None, after!.SexNuditySeverity);
+            Assert.Equal(ContentSeverity.Severe, after.ViolenceSeverity);
+            Assert.NotNull(after.ParentsGuideFetchedUtc);
+
+            Assert.Equal(FetchOutcome.Skipped, (await metadata.FetchAsync(movieId, force: false)).Outcome);
+        }
     }
 
     private static async Task<TestApp> TestAppReopenAsync(TempDirectory temp, FakeOmdbClient omdb)

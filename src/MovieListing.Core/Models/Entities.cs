@@ -35,6 +35,9 @@ public sealed class Movie
     public string? Actors { get; set; }
     public string? Language { get; set; }
     public string? Country { get; set; }
+    public ContentSeverity SexNuditySeverity { get; set; } = ContentSeverity.Unknown;
+    public ContentSeverity ViolenceSeverity { get; set; } = ContentSeverity.Unknown;
+    public DateTime? ParentsGuideFetchedUtc { get; set; }
     public string? Awards { get; set; }
     public string? ImdbId { get; set; }
     public double? ImdbRating { get; set; }

@@ -52,6 +52,9 @@ public sealed class MovieMetadata
     public string? PosterUrl { get; set; }
 }
 
+/// <summary>IMDb Parents Guide severities for the two categories MovieListing tracks.</summary>
+public sealed record ParentsGuideRatings(ContentSeverity SexNudity, ContentSeverity Violence);
+
 public sealed record MovieCandidate(string ImdbId, string Title, int? Year, string? PosterUrl);
 
 public sealed record OmdbTestResult(bool Success, string Message);

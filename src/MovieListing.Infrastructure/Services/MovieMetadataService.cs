@@ -14,6 +14,7 @@ public sealed class MovieMetadataService(
     IOmdbClient omdb,
     PosterDownloader posterDownloader,
     IFilmsLkPosterFinder filmsLkPosterFinder,
+    IImdbParentsGuideClient parentsGuideClient,
     IMovieFileStore fileStore,
     ISettingsService settings,
     ILogger<MovieMetadataService> logger) : IMovieMetadataService
@@ -90,6 +91,11 @@ public sealed class MovieMetadataService(
         var manual = !string.IsNullOrWhiteSpace(imdbIdOverride);
         if (!force && !manual && movie.State == MetadataState.Matched)
         {
+            if (!string.IsNullOrWhiteSpace(movie.ImdbId) && movie.ParentsGuideFetchedUtc is null)
+            {
+                return await FetchParentsGuideOnlyAsync(db, movie, ct).ConfigureAwait(false);
+            }
+
             return MetadataApplyResult.Skipped("Metadata is already up to date.");
         }
 
@@ -221,6 +227,7 @@ public sealed class MovieMetadataService(
             metadata.OriginalTitle = sinhalaTitle;
         }
 
+        var parentsGuide = await FetchParentsGuideSafeAsync(detail.ImdbId, ct).ConfigureAwait(false);
         var existingPoster = fileStore.ReadExistingPosterFileName(movie.FolderPath);
         var keepExistingPoster = state.PosterKeptExternal && existingPoster is not null;
 
@@ -263,6 +270,13 @@ public sealed class MovieMetadataService(
         }
 
         MovieMapper.Apply(movie, metadata, manual ? "OMDb (manual match)" : ProviderName);
+        if (parentsGuide is not null)
+        {
+            movie.SexNuditySeverity = parentsGuide.SexNudity;
+            movie.ViolenceSeverity = parentsGuide.Violence;
+            movie.ParentsGuideFetchedUtc = DateTime.UtcNow;
+        }
+
         movie.State = MetadataState.Matched;
         movie.ErrorMessage = null;
         movie.NoticeMessage = notice ?? (keepExistingPoster ? "Existing poster.jpg was kept." : null);
@@ -475,6 +489,50 @@ public sealed class MovieMetadataService(
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
 
         return MetadataApplyResult.Matched("Existing NFO kept. Poster checked.", notice);
+    }
+
+    /// <summary>
+    /// Backfills IMDb Parents Guide severities for films that were matched before guide data existed.
+    /// </summary>
+    private async Task<MetadataApplyResult> FetchParentsGuideOnlyAsync(
+        Persistence.MovieListingDbContext db,
+        Movie movie,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(movie.ImdbId))
+        {
+            return MetadataApplyResult.Skipped("No IMDb ID is available for the Parents Guide.");
+        }
+
+        var guide = await FetchParentsGuideSafeAsync(movie.ImdbId, ct).ConfigureAwait(false);
+        if (guide is null)
+        {
+            return MetadataApplyResult.Skipped("IMDb Parents Guide is unavailable right now.");
+        }
+
+        movie.SexNuditySeverity = guide.SexNudity;
+        movie.ViolenceSeverity = guide.Violence;
+        movie.ParentsGuideFetchedUtc = DateTime.UtcNow;
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+
+        return MetadataApplyResult.Matched($"{movie.Title} updated with IMDb Parents Guide.", null);
+    }
+
+    private async Task<ParentsGuideRatings?> FetchParentsGuideSafeAsync(string imdbId, CancellationToken ct)
+    {
+        try
+        {
+            return await parentsGuideClient.GetAsync(imdbId, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "IMDb Parents Guide lookup failed for {ImdbId}.", imdbId);
+            return null;
+        }
     }
 
     /// <summary>

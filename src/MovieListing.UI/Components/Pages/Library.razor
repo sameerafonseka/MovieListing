@@ -191,6 +191,18 @@ else
                     @rating.ToDisplayName() <Icon Name="x" Size="14" />
                 </button>
             }
+            @foreach (var severity in View.SexNuditySeverities.OrderBy(s => s).ToList())
+            {
+                <button type="button" class="filter-chip" @onclick="() => RemoveSexNudityAsync(severity)" aria-label="Remove Sex and Nudity filter">
+                    Sex &amp; Nudity: @severity.ToDisplayName() <Icon Name="x" Size="14" />
+                </button>
+            }
+            @foreach (var severity in View.ViolenceSeverities.OrderBy(s => s).ToList())
+            {
+                <button type="button" class="filter-chip" @onclick="() => RemoveViolenceAsync(severity)" aria-label="Remove Violence filter">
+                    Violence: @severity.ToDisplayName() <Icon Name="x" Size="14" />
+                </button>
+            }
             @foreach (var language in View.Languages.OrderBy(l => l, StringComparer.OrdinalIgnoreCase).ToList())
             {
                 <button type="button" class="filter-chip" @onclick="() => RemoveLanguageAsync(language)" aria-label="Remove @language filter">
@@ -565,6 +577,20 @@ else
     private async Task RemoveParentalAsync(ParentalRating rating)
     {
         View.ParentalRatings.Remove(rating);
+        View.PageSize = LibraryViewState.DefaultPageSize;
+        await ReloadResultsAsync();
+    }
+
+    private async Task RemoveSexNudityAsync(ContentSeverity severity)
+    {
+        View.SexNuditySeverities.Remove(severity);
+        View.PageSize = LibraryViewState.DefaultPageSize;
+        await ReloadResultsAsync();
+    }
+
+    private async Task RemoveViolenceAsync(ContentSeverity severity)
+    {
+        View.ViolenceSeverities.Remove(severity);
         View.PageSize = LibraryViewState.DefaultPageSize;
         await ReloadResultsAsync();
     }

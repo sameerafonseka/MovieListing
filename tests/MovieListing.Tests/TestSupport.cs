@@ -39,13 +39,20 @@ internal sealed class TempDirectory : IDisposable
 
 internal sealed class TestApp : IAsyncDisposable
 {
-    private TestApp(ServiceProvider services, string appDataDirectory, string libraryDirectory, FakeOmdbClient omdb, FakeFilmsLkPosterFinder filmsLk)
+    private TestApp(
+        ServiceProvider services,
+        string appDataDirectory,
+        string libraryDirectory,
+        FakeOmdbClient omdb,
+        FakeFilmsLkPosterFinder filmsLk,
+        FakeImdbParentsGuideClient parentsGuide)
     {
         Services = services;
         AppDataDirectory = appDataDirectory;
         LibraryDirectory = libraryDirectory;
         Omdb = omdb;
         FilmsLk = filmsLk;
+        ParentsGuide = parentsGuide;
     }
 
     public ServiceProvider Services { get; }
@@ -53,6 +60,7 @@ internal sealed class TestApp : IAsyncDisposable
     public string LibraryDirectory { get; }
     public FakeOmdbClient Omdb { get; }
     public FakeFilmsLkPosterFinder FilmsLk { get; }
+    public FakeImdbParentsGuideClient ParentsGuide { get; }
 
     public static Task<TestApp> CreateAsync(TempDirectory temp) => CreateAsyncWithOmdbAsync(temp, new FakeOmdbClient());
 
@@ -75,6 +83,8 @@ internal sealed class TestApp : IAsyncDisposable
         services.AddSingleton<IOmdbClient>(fakeOmdb);
         var fakeFilmsLk = new FakeFilmsLkPosterFinder();
         services.AddSingleton<IFilmsLkPosterFinder>(fakeFilmsLk);
+        var fakeParentsGuide = new FakeImdbParentsGuideClient();
+        services.AddSingleton<IImdbParentsGuideClient>(fakeParentsGuide);
         services.AddSingleton(new PosterDownloader(new HttpClient(new StubPosterHandler())));
 
         var provider = services.BuildServiceProvider();
@@ -86,7 +96,7 @@ internal sealed class TestApp : IAsyncDisposable
             await settings.SaveOmdbApiKeyAsync("test-key");
         }
 
-        return new TestApp(provider, appData, library, fakeOmdb, fakeFilmsLk);
+        return new TestApp(provider, appData, library, fakeOmdb, fakeFilmsLk, fakeParentsGuide);
     }
 
     public static string CreateMovieFolder(string library, string folderName, string videoFileName, string? existingNfo = null, byte[]? existingPoster = null)
@@ -260,6 +270,24 @@ internal sealed class FakeFilmsLkPosterFinder : IFilmsLkPosterFinder
         }
 
         return Task.FromResult<string?>(null);
+    }
+}
+
+internal sealed class FakeImdbParentsGuideClient : IImdbParentsGuideClient
+{
+    public Dictionary<string, ParentsGuideRatings> Guides { get; } = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [FakeOmdbClient.BallerinaId] = new ParentsGuideRatings(ContentSeverity.None, ContentSeverity.Severe)
+    };
+
+    public Task<ParentsGuideRatings?> GetAsync(string imdbId, CancellationToken ct = default)
+    {
+        if (Guides.TryGetValue(imdbId, out var guide))
+        {
+            return Task.FromResult<ParentsGuideRatings?>(guide);
+        }
+
+        return Task.FromResult<ParentsGuideRatings?>(null);
     }
 }
 

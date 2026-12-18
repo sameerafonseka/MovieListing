@@ -107,7 +107,11 @@ public sealed class LibraryJobService(
                 }
                 else if (!request.ForceRefresh)
                 {
-                    query = query.Where(m => m.State == MetadataState.NotFetched || m.State == MetadataState.Failed);
+                    // Include matched films whose IMDb Parents Guide has not been checked yet.
+                    query = query.Where(m =>
+                        m.State == MetadataState.NotFetched ||
+                        m.State == MetadataState.Failed ||
+                        (m.State == MetadataState.Matched && m.ImdbId != null && m.ParentsGuideFetchedUtc == null));
                 }
 
                 var work = await query

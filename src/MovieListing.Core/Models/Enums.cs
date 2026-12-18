@@ -29,6 +29,16 @@ public enum ParentalRating
     Unrated = 12
 }
 
+/// <summary>IMDb Parents Guide severity levels.</summary>
+public enum ContentSeverity
+{
+    Unknown = 0,
+    None = 1,
+    Mild = 2,
+    Moderate = 3,
+    Severe = 4
+}
+
 public enum MovieSort
 {
     Title = 0,

@@ -37,6 +37,18 @@ public sealed class MovieCatalogService(IDbContextFactory<MovieListingDbContext>
             filtered = filtered.Where(m => ratings.Contains(m.ParentalRating));
         }
 
+        if (query.SexNuditySeverities.Count > 0)
+        {
+            var severities = query.SexNuditySeverities.Distinct().ToList();
+            filtered = filtered.Where(m => severities.Contains(m.SexNuditySeverity));
+        }
+
+        if (query.ViolenceSeverities.Count > 0)
+        {
+            var severities = query.ViolenceSeverities.Distinct().ToList();
+            filtered = filtered.Where(m => severities.Contains(m.ViolenceSeverity));
+        }
+
         if (query.Languages.Count > 0)
         {
             var languages = query.Languages

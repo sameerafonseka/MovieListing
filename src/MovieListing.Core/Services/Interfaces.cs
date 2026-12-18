@@ -35,6 +35,11 @@ public interface IOmdbClient
     Task<OmdbTestResult> TestApiKeyAsync(string apiKey, CancellationToken ct = default);
 }
 
+public interface IImdbParentsGuideClient
+{
+    Task<ParentsGuideRatings?> GetAsync(string imdbId, CancellationToken ct = default);
+}
+
 public interface IMovieMetadataService
 {
     Task<MetadataApplyResult> FetchAsync(Guid movieId, bool force, string? imdbIdOverride = null, CancellationToken ct = default);

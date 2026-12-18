@@ -61,6 +61,39 @@
             </fieldset>
 
             <fieldset class="filter-group">
+                <legend>Parents guide</legend>
+                <p class="filter-group__hint">IMDb Parents Guide severity. Leave all unselected to include everything; unknown titles are only shown when no severity is selected.</p>
+
+                <div class="filter-sublabel">Sex &amp; Nudity</div>
+                <div class="chip-wrap">
+                    @foreach (var severity in SeverityOptions)
+                    {
+                        <button type="button" class="chip @(_sexNuditySeverities.Contains(severity) ? "is-selected" : string.Empty)"
+                                aria-pressed="@(_sexNuditySeverities.Contains(severity) ? "true" : "false")"
+                                title="@severity.ToDescription()"
+                                aria-label="@($"Sex & Nudity: {severity.ToDescription()}")"
+                                @onclick="() => ToggleSeverity(_sexNuditySeverities, severity)">
+                            @severity.ToDisplayName()
+                        </button>
+                    }
+                </div>
+
+                <div class="filter-sublabel">Violence</div>
+                <div class="chip-wrap">
+                    @foreach (var severity in SeverityOptions)
+                    {
+                        <button type="button" class="chip @(_violenceSeverities.Contains(severity) ? "is-selected" : string.Empty)"
+                                aria-pressed="@(_violenceSeverities.Contains(severity) ? "true" : "false")"
+                                title="@severity.ToDescription()"
+                                aria-label="@($"Violence: {severity.ToDescription()}")"
+                                @onclick="() => ToggleSeverity(_violenceSeverities, severity)">
+                            @severity.ToDisplayName()
+                        </button>
+                    }
+                </div>
+            </fieldset>
+
+            <fieldset class="filter-group">
                 <legend>Language</legend>
                 <div class="chip-wrap">
                     @foreach (var language in LanguageOptions)
@@ -149,6 +182,9 @@
 
     private static readonly string[] LanguageOptions = ["English", "Sinhala", "Hindi"];
 
+    private static readonly ContentSeverity[] SeverityOptions =
+        [ContentSeverity.None, ContentSeverity.Mild, ContentSeverity.Moderate, ContentSeverity.Severe];
+
     [Parameter, EditorRequired] public LibraryViewState State { get; set; } = default!;
     [Parameter] public IReadOnlyList<string> Genres { get; set; } = [];
     [Parameter] public EventCallback OnClose { get; set; }
@@ -157,6 +193,8 @@
 
     private double? _minRating;
     private readonly HashSet<ParentalRating> _parentals = [];
+    private readonly HashSet<ContentSeverity> _sexNuditySeverities = [];
+    private readonly HashSet<ContentSeverity> _violenceSeverities = [];
     private readonly HashSet<string> _languages = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _genres = new(StringComparer.OrdinalIgnoreCase);
     private string _yearFromText = string.Empty;
@@ -171,7 +209,8 @@
         .ToList();
 
     private int _selectedCount =>
-        (_minRating.HasValue ? 1 : 0) + _parentals.Count + _languages.Count + _genres.Count +
+        (_minRating.HasValue ? 1 : 0) + _parentals.Count + _sexNuditySeverities.Count + _violenceSeverities.Count +
+        _languages.Count + _genres.Count +
         ((!string.IsNullOrWhiteSpace(_yearFromText) || !string.IsNullOrWhiteSpace(_yearToText)) ? 1 : 0) +
         (!string.IsNullOrWhiteSpace(_maxRuntime) ? 1 : 0);
 
@@ -179,6 +218,8 @@
     {
         _minRating = State.MinImdbRating;
         foreach (var rating in State.ParentalRatings) _parentals.Add(rating);
+        foreach (var severity in State.SexNuditySeverities) _sexNuditySeverities.Add(severity);
+        foreach (var severity in State.ViolenceSeverities) _violenceSeverities.Add(severity);
         foreach (var language in State.Languages) _languages.Add(language);
         foreach (var genre in State.Genres) _genres.Add(genre);
         _yearFromText = State.YearFrom?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
@@ -191,6 +232,14 @@
         if (!_parentals.Remove(rating))
         {
             _parentals.Add(rating);
+        }
+    }
+
+    private static void ToggleSeverity(HashSet<ContentSeverity> selected, ContentSeverity severity)
+    {
+        if (!selected.Remove(severity))
+        {
+            selected.Add(severity);
         }
     }
 
@@ -245,6 +294,10 @@
         State.MinImdbRating = _minRating;
         State.ParentalRatings.Clear();
         foreach (var rating in _parentals) State.ParentalRatings.Add(rating);
+        State.SexNuditySeverities.Clear();
+        foreach (var severity in _sexNuditySeverities) State.SexNuditySeverities.Add(severity);
+        State.ViolenceSeverities.Clear();
+        foreach (var severity in _violenceSeverities) State.ViolenceSeverities.Add(severity);
         State.Languages.Clear();
         foreach (var language in _languages) State.Languages.Add(language);
         State.Genres.Clear();

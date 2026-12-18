@@ -56,6 +56,12 @@ public static class DependencyInjection
             client.DefaultRequestHeaders.UserAgent.ParseAdd("MovieListing/1.0 (local movie library)");
         });
 
+        services.AddHttpClient<IImdbParentsGuideClient, ImdbParentsGuideClient>(client =>
+        {
+            client.Timeout = TimeSpan.FromSeconds(15);
+            client.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36");
+        });
+
         return services;
     }
 
@@ -66,6 +72,61 @@ public static class DependencyInjection
         var factory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<MovieListingDbContext>>();
         await using var db = await factory.CreateDbContextAsync(ct).ConfigureAwait(false);
         await db.Database.EnsureCreatedAsync(ct).ConfigureAwait(false);
+        await EnsureAddedColumnsAsync(db, ct).ConfigureAwait(false);
         await db.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;", ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// EnsureCreated does not alter an existing catalog.db, so add columns introduced after the
+    /// database was first created. SQLite only supports ADD COLUMN, which is all this needs.
+    /// </summary>
+    private static async Task EnsureAddedColumnsAsync(MovieListingDbContext db, CancellationToken ct)
+    {
+        (string Table, string Column, string Definition)[] additions =
+        [
+            ("Movies", "SexNuditySeverity", "INTEGER NOT NULL DEFAULT 0"),
+            ("Movies", "ViolenceSeverity", "INTEGER NOT NULL DEFAULT 0"),
+            ("Movies", "ParentsGuideFetchedUtc", "TEXT NULL")
+        ];
+
+        var connection = db.Database.GetDbConnection();
+        var shouldClose = connection.State != System.Data.ConnectionState.Open;
+        if (shouldClose)
+        {
+            await connection.OpenAsync(ct).ConfigureAwait(false);
+        }
+
+        try
+        {
+            var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            await using (var command = connection.CreateCommand())
+            {
+                command.CommandText = "PRAGMA table_info(\"Movies\");";
+                await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+                while (await reader.ReadAsync(ct).ConfigureAwait(false))
+                {
+                    existing.Add(reader.GetString(1));
+                }
+            }
+
+            foreach (var (tableName, columnName, columnDefinition) in additions)
+            {
+                if (existing.Contains(columnName))
+                {
+                    continue;
+                }
+
+                await using var alter = connection.CreateCommand();
+                alter.CommandText = $"ALTER TABLE \"{tableName}\" ADD COLUMN \"{columnName}\" {columnDefinition};";
+                await alter.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            if (shouldClose)
+            {
+                await connection.CloseAsync().ConfigureAwait(false);
+            }
+        }
     }
 }

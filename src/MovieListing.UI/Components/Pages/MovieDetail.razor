@@ -309,6 +309,14 @@ else
                     {
                         <div><dt>Language</dt><dd>@movie.Language</dd></div>
                     }
+                    @if (movie.SexNuditySeverity != ContentSeverity.Unknown)
+                    {
+                        <div><dt>Sex &amp; Nudity</dt><dd title="@movie.SexNuditySeverity.ToDescription()">@movie.SexNuditySeverity.ToDisplayName()</dd></div>
+                    }
+                    @if (movie.ViolenceSeverity != ContentSeverity.Unknown)
+                    {
+                        <div><dt>Violence</dt><dd title="@movie.ViolenceSeverity.ToDescription()">@movie.ViolenceSeverity.ToDisplayName()</dd></div>
+                    }
                     @if (!string.IsNullOrWhiteSpace(movie.Awards))
                     {
                         <div><dt>Awards</dt><dd>@movie.Awards</dd></div>
@@ -607,6 +615,8 @@ else
         !string.IsNullOrWhiteSpace(movie.Actors) ||
         !string.IsNullOrWhiteSpace(movie.Country) ||
         !string.IsNullOrWhiteSpace(movie.Language) ||
+        movie.SexNuditySeverity != ContentSeverity.Unknown ||
+        movie.ViolenceSeverity != ContentSeverity.Unknown ||
         !string.IsNullOrWhiteSpace(movie.Awards);
 
     private static IEnumerable<(string Name, string Note, bool Ok)> GetFileStatuses(Movie movie)
