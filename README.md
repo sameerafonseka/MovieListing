@@ -60,7 +60,7 @@ git tag v1.0.0
 git push origin v1.0.0
 ```
 
-You can also run the workflow manually from the repository's **Actions** tab to download the zips as artifacts without creating a release.
+You can also run the workflow manually from the repository's **Actions** tab: enter a release tag such as `v1.0.0` in the `release_tag` field to create the release, or leave it empty to only download the zips as workflow artifacts.
 
 ## Jellyfin and Plex
 
