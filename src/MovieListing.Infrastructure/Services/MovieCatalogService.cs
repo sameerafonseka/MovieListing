@@ -12,8 +12,12 @@ public sealed class MovieCatalogService(IDbContextFactory<MovieListingDbContext>
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
-        var libraryCount = await db.Movies.CountAsync(ct).ConfigureAwait(false);
-        IQueryable<Movie> filtered = db.Movies.AsNoTracking();
+        IQueryable<Movie> scoped = query.LibraryId is { } libraryId
+            ? db.Movies.AsNoTracking().Where(m => m.LibraryFolder!.LibraryId == libraryId)
+            : AllMoviesUnique(db);
+
+        var libraryCount = await scoped.CountAsync(ct).ConfigureAwait(false);
+        IQueryable<Movie> filtered = scoped;
 
         if (!string.IsNullOrWhiteSpace(query.Search))
         {
@@ -134,14 +138,20 @@ public sealed class MovieCatalogService(IDbContextFactory<MovieListingDbContext>
         return await db.Movies.AsNoTracking()
             .Include(m => m.MovieGenres)
             .Include(m => m.LibraryFolder)
+            .ThenInclude(f => f!.Library)
             .FirstOrDefaultAsync(m => m.Id == id, ct)
             .ConfigureAwait(false);
     }
 
-    public async Task<LibraryStats> GetStatsAsync(CancellationToken ct = default)
+    public async Task<LibraryStats> GetStatsAsync(Guid? libraryId = null, CancellationToken ct = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-        var states = await db.Movies.AsNoTracking()
+
+        IQueryable<Movie> movies = libraryId is { } id
+            ? db.Movies.AsNoTracking().Where(m => m.LibraryFolder!.LibraryId == id)
+            : AllMoviesUnique(db);
+
+        var states = await movies
             .GroupBy(m => m.State)
             .Select(g => new { State = g.Key, Count = g.Count() })
             .ToListAsync(ct)
@@ -150,17 +160,23 @@ public sealed class MovieCatalogService(IDbContextFactory<MovieListingDbContext>
         var total = states.Sum(s => s.Count);
         int Count(MetadataState state) => states.FirstOrDefault(s => s.State == state)?.Count ?? 0;
 
-        var average = await db.Movies.AsNoTracking()
+        var average = await movies
             .Where(m => m.ImdbRating != null)
             .AverageAsync(m => (double?)m.ImdbRating, ct)
             .ConfigureAwait(false);
 
-        var lastScan = await db.LibraryFolders.AsNoTracking()
+        IQueryable<LibraryFolder> folders = db.LibraryFolders.AsNoTracking();
+        if (libraryId is { } folderLibraryId)
+        {
+            folders = folders.Where(f => f.LibraryId == folderLibraryId);
+        }
+
+        var lastScan = await folders
             .Where(f => f.LastScanUtc != null)
             .MaxAsync(f => f.LastScanUtc, ct)
             .ConfigureAwait(false);
 
-        var folderCount = await db.LibraryFolders.CountAsync(ct).ConfigureAwait(false);
+        var folderCount = await folders.CountAsync(ct).ConfigureAwait(false);
 
         return new LibraryStats
         {
@@ -176,16 +192,49 @@ public sealed class MovieCatalogService(IDbContextFactory<MovieListingDbContext>
         };
     }
 
-    public async Task<IReadOnlyList<string>> GetGenresAsync(CancellationToken ct = default)
+    public async Task<IReadOnlyList<string>> GetGenresAsync(Guid? libraryId = null, CancellationToken ct = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-        return await db.MovieGenres.AsNoTracking()
+        IQueryable<MovieGenre> genres = libraryId is { } id
+            ? db.MovieGenres.AsNoTracking().Where(g => g.Movie!.LibraryFolder!.LibraryId == id)
+            : AllMoviesUnique(db).SelectMany(m => m.MovieGenres);
+
+        return await genres
             .Select(g => g.Name)
             .Distinct()
             .OrderBy(g => g)
             .ToListAsync(ct)
             .ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// The same physical film folder can belong to several libraries and is therefore indexed once
+    /// per library. For the "All films" view, keep a single representative row per folder, preferring
+    /// the row with the most complete metadata.
+    /// </summary>
+    private static IQueryable<Movie> AllMoviesUnique(MovieListingDbContext db) =>
+        db.Movies.FromSqlRaw("""
+            SELECT *
+            FROM "Movies"
+            WHERE "Id" IN (
+                SELECT "Id"
+                FROM (
+                    SELECT
+                        "Id",
+                        ROW_NUMBER() OVER (
+                            PARTITION BY "FolderPath"
+                            ORDER BY
+                                CASE WHEN "State" = 1 THEN 0 ELSE 1 END,
+                                CASE WHEN "MetadataFetchedUtc" IS NULL THEN 1 ELSE 0 END,
+                                "MetadataFetchedUtc" DESC,
+                                "LastScannedUtc" DESC,
+                                "Id" ASC
+                        ) AS "RowNumber"
+                    FROM "Movies"
+                )
+                WHERE "RowNumber" = 1
+            )
+            """).AsNoTracking();
 
     private static Expression<Func<T, bool>> OrElse<T>(Expression<Func<T, bool>> left, Expression<Func<T, bool>> right)
     {

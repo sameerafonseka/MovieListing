@@ -4,7 +4,7 @@ A local-only film catalog for Windows, built with Blazor Server and .NET 10. Poi
 
 ## What it does
 
-- Configure one or more film folders. Subfolders are scanned recursively; one film per folder is expected.
+- Organize films into named libraries from the left sidebar. Each library can hold one or more film folders, and **All films** shows everything across every library without repeating a physical film folder that belongs to multiple libraries. A folder can be added to more than one library, but not twice to the same library. Subfolders are scanned recursively; one film per folder is expected.
 - **Scan & fetch info** finds films, matches them on OMDb and saves:
   - `movie.nfo` — Kodi NFO XML with title, plot, year, runtime, MPAA rating, IMDb rating/votes, genres, director, writers, cast, country and IMDb ID.
   - `poster.jpg` (or `poster.png`) — the poster image.
@@ -33,9 +33,9 @@ Then open <http://127.0.0.1:5187>.
 
 On first launch:
 
-1. Open **Settings**, add your film folder (for example `D:\Films`), or use the suggested folder shown for this PC (`D:\Films` by default in `appsettings.json`).
+1. Open **Settings**, create a library (for example `Movies`), then add your film folder (for example `D:\Films`) to it, or use the suggested folder shown for this PC (`D:\Films` by default in `appsettings.json`).
 2. Paste your OMDb API key and select **Test key**, then **Save key**.
-3. Return to **Library** and select **Scan & fetch info**.
+3. Return to **All films** or open your library from the left sidebar and select **Scan & fetch info**.
 
 ## Jellyfin and Plex
 
@@ -82,6 +82,7 @@ $env:MovieListing__DefaultLibraryPath = 'E:\Movies'
 ```
 
 - **App data** defaults to `%LOCALAPPDATA%\MovieListing` and holds `catalog.db` (the SQLite index) and `settings.json` (the encrypted OMDb key).
+- Existing catalogs are upgraded automatically on startup: folders already configured are moved into a default library named **Movies**, and new indexes allow folders to be shared between libraries.
 - The API key is encrypted with Windows DPAPI for the current Windows user.
 - Library folders and the catalog index can be rebuilt from the files saved in film folders.
 
@@ -117,4 +118,5 @@ The pipeline tests use temporary film folders, a fake OMDb client and an in-memo
 - OMDb is queried over the network only for searches, details and poster downloads. An invalid or missing key is reported in Settings and in the scan summary.
 - OMDb supplies one poster per film. No backdrop/fanart is saved in the first version.
 - Folder availability is checked on every scan. An unavailable drive keeps its previous index entries instead of deleting them.
-- Removing a library folder from Settings removes only MovieListing's index entries; files in the folder, including `.movievault`, stay on disk.
+- Removing a library folder or deleting a library from Settings removes only MovieListing's index entries; files in the folder, including `.movievault`, stay on disk.
+- A folder added to two different libraries is indexed once per library. Both entries point at the same film files on disk, so NFO/poster changes made through one are picked up by the other on the next scan.

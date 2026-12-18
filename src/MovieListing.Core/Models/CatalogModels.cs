@@ -2,6 +2,7 @@ namespace MovieListing.Core.Models;
 
 public sealed record MovieQuery
 {
+    public Guid? LibraryId { get; init; }
     public string? Search { get; init; }
     public double? MinImdbRating { get; init; }
     public IReadOnlyList<ParentalRating> ParentalRatings { get; init; } = [];
@@ -37,6 +38,15 @@ public sealed record LibraryStats
     public int Conflicts { get; init; }
     public int FolderCount { get; init; }
     public double? AverageImdb { get; init; }
+    public DateTime? LastScanUtc { get; init; }
+}
+
+public sealed record LibrarySummary
+{
+    public Guid Id { get; init; }
+    public string Name { get; init; } = string.Empty;
+    public int FolderCount { get; init; }
+    public int MovieCount { get; init; }
     public DateTime? LastScanUtc { get; init; }
 }
 
@@ -111,6 +121,7 @@ public sealed record ScanSummary
 
 public sealed class LibraryJobRequest
 {
+    public Guid? LibraryId { get; init; }
     public bool FetchMetadata { get; init; } = true;
     public bool ForceRefresh { get; init; }
     public IReadOnlyList<Guid>? MovieIds { get; init; }

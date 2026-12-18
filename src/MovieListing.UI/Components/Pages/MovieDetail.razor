@@ -8,7 +8,7 @@
 
 <PageTitle>@(_movie is null ? "Film" : MovieTitleFormatter.Format(_movie)) · MovieListing</PageTitle>
 
-<a class="back-link" href="/"><Icon Name="arrow-left" Size="16" /> Library</a>
+<a class="back-link" href="@BackHref"><Icon Name="arrow-left" Size="16" /> @BackLabel</a>
 
 @if (_loading && _movie is null)
 {
@@ -397,6 +397,10 @@ else
 
     private bool IsBusy =>
         _job.IsRunning || _replaceBusy || _conflictBusy || _applyingImdbId is not null;
+
+    private string BackHref => _movie?.LibraryFolder is { } folder ? $"/libraries/{folder.LibraryId}" : "/";
+
+    private string BackLabel => _movie?.LibraryFolder?.Library?.Name ?? "All films";
 
     private string? PosterSrc => _movie is null || string.IsNullOrWhiteSpace(_movie.PosterFileName)
         ? null

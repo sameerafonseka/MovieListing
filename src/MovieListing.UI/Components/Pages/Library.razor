@@ -1,21 +1,23 @@
 @page "/"
 @page "/library"
+@page "/libraries/{LibraryId:guid}"
 @implements IDisposable
 @inject IMovieCatalogService Catalog
 @inject ILibraryFolderService Folders
+@inject ILibraryService Libraries
 @inject ISettingsService Settings
 @inject ILibraryJobService Jobs
 @inject LibraryViewState View
 
-<PageTitle>Library · MovieListing</PageTitle>
+<PageTitle>@Heading · MovieListing</PageTitle>
 
 <header class="page-head">
     <div class="page-head__copy">
-        <h1>Library</h1>
+        <h1>@Heading</h1>
         <p class="page-sub">@Subtitle</p>
     </div>
     <div class="page-head__actions">
-        <button type="button" class="btn btn--primary btn--scan" @onclick="StartScanAsync" disabled="@(_job.IsRunning || _loading || _folders.Count == 0)">
+        <button type="button" class="btn btn--primary btn--scan" @onclick="StartScanAsync" disabled="@(_job.IsRunning || _loading || !_hasFolders)">
             @if (_job.IsRunning)
             {
                 <span class="spinner" aria-hidden="true"></span>
@@ -35,18 +37,18 @@
     <p class="inline-alert inline-alert--error page-alert" role="alert"><Icon Name="alert" /><span>@_actionError</span></p>
 }
 
-@if (_folders.Count == 0 && !_loading)
+@if (!_hasFolders && !_loading)
 {
     <section class="onboarding" aria-labelledby="onboarding-title">
         <div class="onboarding__copy">
             <span class="onboarding__tag"><Icon Name="film" Size="16" /> Your library starts here</span>
-            <h2 id="onboarding-title">Turn a folder of films into a shelf you can browse.</h2>
+            <h2 id="onboarding-title">@(_library is null ? "Turn a folder of films into a shelf you can browse." : $"Add films to {_library.Name}.")</h2>
             <p class="onboarding__lead">
                 Point MovieListing at your film folder. It finds one film per folder, fetches details from OMDb,
                 and saves a <code>movie.nfo</code> and <code>poster.jpg</code> that Jellyfin and Plex can read too.
             </p>
             <div class="onboarding__actions">
-                @if (DefaultFolderAvailable)
+                @if (SuggestedFolderAvailable)
                 {
                     <button type="button" class="btn btn--primary btn--large" @onclick="AddSuggestedFolderAsync" disabled="@_addingSuggested">
                         @if (_addingSuggested)
@@ -67,7 +69,7 @@
                     <a class="btn btn--primary btn--large" href="/settings"><Icon Name="folder-open" /> Choose a film folder</a>
                 }
             </div>
-            @if (DefaultFolderAvailable)
+            @if (SuggestedFolderAvailable)
             {
                 <p class="onboarding__suggested">
                     <span>Suggested folder</span>
@@ -99,19 +101,19 @@
         </div>
     </section>
 }
-else if (_folders.Count > 0 && _stats.TotalMovies == 0 && !_loading)
+else if (_hasFolders && _stats.TotalMovies == 0 && !_loading)
 {
     <section class="empty-state">
         <span class="empty-state__icon"><Icon Name="folder-open" Size="28" /></span>
         <h2>No films indexed yet</h2>
         <p>
-            @if (_folders.Count == 1)
+            @if (_library is not null && _folders.Count == 1)
             {
                 <span><code>@_folders[0].Path</code> is ready to scan.</span>
             }
             else
             {
-                <span>@_folders.Count folders are ready to scan.</span>
+                <span>@_folderCount @(_folderCount == 1 ? "folder is" : "folders are") ready to scan.</span>
             }
             Run the scan to find films and fetch their details.
         </p>
@@ -300,6 +302,8 @@ else
 }
 
 @code {
+    [Parameter] public Guid? LibraryId { get; set; }
+
     private static readonly (string Label, MovieSort Value)[] SortOptions =
     [
         ("Title A–Z", MovieSort.Title),
@@ -311,6 +315,8 @@ else
 
     private MovieListResult? _result;
     private LibraryStats _stats = new();
+    private IReadOnlyList<LibrarySummary> _libraries = [];
+    private LibrarySummary? _library;
     private IReadOnlyList<string> _genres = [];
     private IReadOnlyList<LibraryFolder> _folders = [];
     private LibraryJobSnapshot _job = new();
@@ -322,9 +328,29 @@ else
     private int _searchVersion;
     private CancellationTokenSource? _searchCts;
     private bool _disposed;
+    private Guid? _currentLibraryId;
+    private bool _hasLoaded;
+
+    private string Heading => _library?.Name ?? "All films";
+
+    private int _folderCount => LibraryId is null ? _libraries.Sum(l => l.FolderCount) : _folders.Count;
+
+    private bool _hasFolders => _folderCount > 0;
 
     private bool DefaultFolderAvailable =>
         !string.IsNullOrWhiteSpace(Settings.DefaultLibraryPath) && Directory.Exists(Settings.DefaultLibraryPath);
+
+    private bool SuggestedFolderAvailable
+    {
+        get
+        {
+            if (!DefaultFolderAvailable) return false;
+            var suggested = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Settings.DefaultLibraryPath!));
+            return LibraryId is not null
+                ? !_folders.Any(f => string.Equals(Path.TrimEndingDirectorySeparator(f.Path), suggested, StringComparison.OrdinalIgnoreCase))
+                : _libraries.Count == 0 || _libraries.Any(l => l.FolderCount == 0);
+        }
+    }
 
     private string SuggestedFolderButtonLabel
     {
@@ -339,14 +365,16 @@ else
     {
         get
         {
-            if (_folders.Count == 0)
+            if (!_hasFolders)
             {
-                return "Add a film folder to begin.";
+                return _libraries.Count == 0
+                    ? "Create a library in Settings, then add a film folder to begin."
+                    : "Add a film folder to begin.";
             }
 
             if (_stats.TotalMovies == 0)
             {
-                return _folders.Count == 1 ? "Your folder is ready to scan." : "Your folders are ready to scan.";
+                return _folderCount == 1 ? "Your folder is ready to scan." : "Your folders are ready to scan.";
             }
 
             var films = _stats.TotalMovies == 1 ? "1 film indexed" : $"{_stats.TotalMovies} films indexed";
@@ -380,10 +408,20 @@ else
         }
     }
 
-    protected override async Task OnInitializedAsync()
+    protected override void OnInitialized()
     {
         _job = Jobs.Current;
         Jobs.Changed += OnJobChanged;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_disposed) return;
+        if (_hasLoaded && _currentLibraryId == LibraryId) return;
+
+        _currentLibraryId = LibraryId;
+        _hasLoaded = true;
+        View.ResetForScope(LibraryId);
         await LoadAllAsync(initial: true);
     }
 
@@ -397,15 +435,24 @@ else
         {
             var query = View.BuildQuery();
             var resultTask = Catalog.SearchAsync(query);
-            var statsTask = Catalog.GetStatsAsync();
-            var genresTask = Catalog.GetGenresAsync();
-            var foldersTask = Folders.GetFoldersAsync();
-            await Task.WhenAll(resultTask, statsTask, genresTask, foldersTask);
+            var statsTask = Catalog.GetStatsAsync(LibraryId);
+            var genresTask = Catalog.GetGenresAsync(LibraryId);
+            var librariesTask = Libraries.GetLibrariesAsync();
+            var foldersTask = LibraryId is { } libraryId
+                ? Folders.GetFoldersAsync(libraryId)
+                : Task.FromResult<IReadOnlyList<LibraryFolder>>([]);
+            await Task.WhenAll(resultTask, statsTask, genresTask, librariesTask, foldersTask);
 
             _result = await resultTask;
             _stats = await statsTask;
             _genres = await genresTask;
+            _libraries = await librariesTask;
             _folders = await foldersTask;
+            _library = LibraryId is { } id ? _libraries.FirstOrDefault(l => l.Id == id) : null;
+            if (LibraryId is not null && _library is null)
+            {
+                _error = "That library no longer exists.";
+            }
         }
         catch (Exception ex)
         {
@@ -426,7 +473,7 @@ else
         try
         {
             var resultTask = Catalog.SearchAsync(View.BuildQuery());
-            var statsTask = Catalog.GetStatsAsync();
+            var statsTask = Catalog.GetStatsAsync(LibraryId);
             await Task.WhenAll(resultTask, statsTask);
             _result = await resultTask;
             _stats = await statsTask;
@@ -446,7 +493,12 @@ else
     private async Task StartScanAsync()
     {
         _actionError = null;
-        var started = await Jobs.StartAsync(new LibraryJobRequest { FetchMetadata = true, ForceRefresh = false });
+        var started = await Jobs.StartAsync(new LibraryJobRequest
+        {
+            LibraryId = LibraryId,
+            FetchMetadata = true,
+            ForceRefresh = false
+        });
         if (!started)
         {
             _actionError = "A library job is already running. Wait for it to finish or cancel it first.";
@@ -460,7 +512,22 @@ else
         _actionError = null;
         try
         {
-            await Folders.AddFolderAsync(Settings.DefaultLibraryPath);
+            Guid targetLibraryId;
+            if (LibraryId is { } libraryId)
+            {
+                targetLibraryId = libraryId;
+            }
+            else if (_libraries.Count == 0)
+            {
+                var created = await Libraries.CreateLibraryAsync("Movies");
+                targetLibraryId = created.Id;
+            }
+            else
+            {
+                targetLibraryId = (_libraries.FirstOrDefault(l => l.FolderCount == 0) ?? _libraries[0]).Id;
+            }
+
+            await Folders.AddFolderAsync(targetLibraryId, Settings.DefaultLibraryPath);
             await LoadAllAsync();
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)

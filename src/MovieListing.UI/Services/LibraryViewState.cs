@@ -10,6 +10,7 @@ public sealed class LibraryViewState
 {
     public const int DefaultPageSize = 60;
 
+    public Guid? LibraryId { get; set; }
     public string Search { get; set; } = string.Empty;
     public double? MinImdbRating { get; set; }
     public HashSet<ParentalRating> ParentalRatings { get; } = [];
@@ -42,6 +43,7 @@ public sealed class LibraryViewState
     {
         return new MovieQuery
         {
+            LibraryId = LibraryId,
             Search = string.IsNullOrWhiteSpace(Search) ? null : Search.Trim(),
             MinImdbRating = MinImdbRating,
             ParentalRatings = ParentalRatings.ToList(),
@@ -56,6 +58,12 @@ public sealed class LibraryViewState
             Sort = Sort,
             Take = PageSize
         };
+    }
+
+    public void ResetForScope(Guid? libraryId)
+    {
+        LibraryId = libraryId;
+        ClearFilters();
     }
 
     public void ClearFilters()

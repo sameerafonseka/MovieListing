@@ -24,12 +24,16 @@ public sealed partial class LibraryScanner(
         ".git"
     };
 
-    public async Task<ScanSummary> ScanAsync(Action<string>? onFolder = null, CancellationToken ct = default)
+    public async Task<ScanSummary> ScanAsync(Guid? libraryId = null, Action<string>? onFolder = null, CancellationToken ct = default)
     {
         var scanStarted = DateTime.UtcNow;
         await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
-        var folders = await db.LibraryFolders.OrderBy(f => f.Path).ToListAsync(ct).ConfigureAwait(false);
+        var folders = await db.LibraryFolders
+            .Where(f => libraryId == null || f.LibraryId == libraryId)
+            .OrderBy(f => f.Path)
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
         if (folders.Count == 0)
         {
             return new ScanSummary();

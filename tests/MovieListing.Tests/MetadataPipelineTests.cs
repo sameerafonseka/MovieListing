@@ -712,7 +712,10 @@ public class MetadataPipelineTests
     private static async Task AddFolderAsync(TestApp app)
     {
         using var scope = app.Services.CreateScope();
-        await scope.ServiceProvider.GetRequiredService<ILibraryFolderService>().AddFolderAsync(app.LibraryDirectory);
+        var libraries = scope.ServiceProvider.GetRequiredService<ILibraryService>();
+        var library = (await libraries.GetLibrariesAsync()).FirstOrDefault()
+            ?? await libraries.CreateLibraryAsync("Movies");
+        await scope.ServiceProvider.GetRequiredService<ILibraryFolderService>().AddFolderAsync(library.Id, app.LibraryDirectory);
     }
 
     private static async Task<ScanSummary> ScanAsync(TestApp app)

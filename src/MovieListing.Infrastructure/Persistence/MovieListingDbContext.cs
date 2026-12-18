@@ -5,17 +5,29 @@ namespace MovieListing.Infrastructure.Persistence;
 
 public sealed class MovieListingDbContext(DbContextOptions<MovieListingDbContext> options) : DbContext(options)
 {
+    public DbSet<Library> Libraries => Set<Library>();
     public DbSet<LibraryFolder> LibraryFolders => Set<LibraryFolder>();
     public DbSet<Movie> Movies => Set<Movie>();
     public DbSet<MovieGenre> MovieGenres => Set<MovieGenre>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<Library>(entity =>
+        {
+            entity.HasKey(l => l.Id);
+            entity.Property(l => l.Name).HasMaxLength(100).IsRequired();
+            entity.HasIndex(l => l.Name).IsUnique();
+            entity.HasMany(l => l.Folders)
+                .WithOne(f => f.Library)
+                .HasForeignKey(f => f.LibraryId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
         modelBuilder.Entity<LibraryFolder>(entity =>
         {
             entity.HasKey(f => f.Id);
             entity.Property(f => f.Path).HasMaxLength(1024).IsRequired();
-            entity.HasIndex(f => f.Path).IsUnique();
+            entity.HasIndex(f => new { f.LibraryId, f.Path }).IsUnique();
             entity.HasMany(f => f.Movies)
                 .WithOne(m => m.LibraryFolder)
                 .HasForeignKey(m => m.LibraryFolderId)
@@ -37,7 +49,7 @@ public sealed class MovieListingDbContext(DbContextOptions<MovieListingDbContext
             entity.Property(m => m.Source).HasMaxLength(128);
             entity.Property(m => m.ErrorMessage).HasMaxLength(1024);
             entity.Property(m => m.NoticeMessage).HasMaxLength(1024);
-            entity.HasIndex(m => m.FolderPath).IsUnique();
+            entity.HasIndex(m => new { m.LibraryFolderId, m.FolderPath }).IsUnique();
             entity.HasIndex(m => m.State);
             entity.HasIndex(m => m.ImdbRating);
             entity.HasIndex(m => m.Year);

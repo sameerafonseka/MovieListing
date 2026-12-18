@@ -5,18 +5,21 @@ using MovieListing.Infrastructure.Persistence;
 
 namespace MovieListing.Infrastructure.Services;
 
-public sealed class LibraryFolderService(IDbContextFactory<MovieListingDbContext> dbFactory) : ILibraryFolderService
+public sealed class LibraryFolderService(
+    IDbContextFactory<MovieListingDbContext> dbFactory,
+    ILibraryChangeNotifier notifier) : ILibraryFolderService
 {
-    public async Task<IReadOnlyList<LibraryFolder>> GetFoldersAsync(CancellationToken ct = default)
+    public async Task<IReadOnlyList<LibraryFolder>> GetFoldersAsync(Guid libraryId, CancellationToken ct = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         return await db.LibraryFolders.AsNoTracking()
+            .Where(f => f.LibraryId == libraryId)
             .OrderBy(f => f.Path)
             .ToListAsync(ct)
             .ConfigureAwait(false);
     }
 
-    public async Task<LibraryFolder> AddFolderAsync(string path, CancellationToken ct = default)
+    public async Task<LibraryFolder> AddFolderAsync(Guid libraryId, string path, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(path))
         {
@@ -40,35 +43,45 @@ public sealed class LibraryFolderService(IDbContextFactory<MovieListingDbContext
         }
 
         await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-        var existing = await db.LibraryFolders.AsNoTracking().ToListAsync(ct).ConfigureAwait(false);
+        if (!await db.Libraries.AnyAsync(l => l.Id == libraryId, ct).ConfigureAwait(false))
+        {
+            throw new InvalidOperationException("That library no longer exists.");
+        }
+
+        var existing = await db.LibraryFolders.AsNoTracking()
+            .Where(f => f.LibraryId == libraryId)
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
 
         foreach (var folder in existing)
         {
             var other = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder.Path));
             if (normalized.Equals(other, StringComparison.OrdinalIgnoreCase))
             {
-                throw new InvalidOperationException("That folder is already in your library.");
+                throw new InvalidOperationException("That folder is already in this library.");
             }
 
             if (IsInside(normalized, other))
             {
-                throw new InvalidOperationException("That folder is already covered by another library folder.");
+                throw new InvalidOperationException("That folder is already covered by another folder in this library.");
             }
 
             if (IsInside(other, normalized))
             {
-                throw new InvalidOperationException("That folder contains an existing library folder. Remove the inner folder first.");
+                throw new InvalidOperationException("That folder contains an existing folder in this library. Remove the inner folder first.");
             }
         }
 
         var entity = new LibraryFolder
         {
             Id = Guid.NewGuid(),
+            LibraryId = libraryId,
             Path = normalized,
             AddedUtc = DateTime.UtcNow
         };
         db.LibraryFolders.Add(entity);
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        notifier.Notify();
         return entity;
     }
 
@@ -84,6 +97,7 @@ public sealed class LibraryFolderService(IDbContextFactory<MovieListingDbContext
         // Only the index is removed. Film files, NFOs, posters and manifests in the folder are untouched.
         db.LibraryFolders.Remove(folder);
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        notifier.Notify();
     }
 
     private static bool IsInside(string candidate, string parent)

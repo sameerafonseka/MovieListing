@@ -1,8 +1,18 @@
 namespace MovieListing.Core.Models;
 
+public sealed class Library
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string Name { get; set; } = string.Empty;
+    public DateTime CreatedUtc { get; set; }
+    public List<LibraryFolder> Folders { get; set; } = [];
+}
+
 public sealed class LibraryFolder
 {
     public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid LibraryId { get; set; }
+    public Library? Library { get; set; }
     public string Path { get; set; } = string.Empty;
     public DateTime AddedUtc { get; set; }
     public DateTime? LastScanUtc { get; set; }

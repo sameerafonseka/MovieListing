@@ -13,10 +13,26 @@ public interface ISettingsService
     Task SaveOmdbApiKeyAsync(string? apiKey, CancellationToken ct = default);
 }
 
+public interface ILibraryService
+{
+    Task<IReadOnlyList<LibrarySummary>> GetLibrariesAsync(CancellationToken ct = default);
+    Task<LibrarySummary?> GetLibraryAsync(Guid id, CancellationToken ct = default);
+    Task<LibrarySummary> CreateLibraryAsync(string name, CancellationToken ct = default);
+    Task<LibrarySummary> RenameLibraryAsync(Guid id, string name, CancellationToken ct = default);
+    Task DeleteLibraryAsync(Guid id, CancellationToken ct = default);
+}
+
+/// <summary>Signals that libraries or their folders changed so open UI chrome can refresh.</summary>
+public interface ILibraryChangeNotifier
+{
+    event Action? Changed;
+    void Notify();
+}
+
 public interface ILibraryFolderService
 {
-    Task<IReadOnlyList<LibraryFolder>> GetFoldersAsync(CancellationToken ct = default);
-    Task<LibraryFolder> AddFolderAsync(string path, CancellationToken ct = default);
+    Task<IReadOnlyList<LibraryFolder>> GetFoldersAsync(Guid libraryId, CancellationToken ct = default);
+    Task<LibraryFolder> AddFolderAsync(Guid libraryId, string path, CancellationToken ct = default);
     Task RemoveFolderAsync(Guid folderId, CancellationToken ct = default);
 }
 
@@ -24,8 +40,8 @@ public interface IMovieCatalogService
 {
     Task<MovieListResult> SearchAsync(MovieQuery query, CancellationToken ct = default);
     Task<Movie?> GetMovieAsync(Guid id, CancellationToken ct = default);
-    Task<LibraryStats> GetStatsAsync(CancellationToken ct = default);
-    Task<IReadOnlyList<string>> GetGenresAsync(CancellationToken ct = default);
+    Task<LibraryStats> GetStatsAsync(Guid? libraryId = null, CancellationToken ct = default);
+    Task<IReadOnlyList<string>> GetGenresAsync(Guid? libraryId = null, CancellationToken ct = default);
 }
 
 public interface IOmdbClient

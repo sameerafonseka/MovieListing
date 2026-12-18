@@ -1,6 +1,7 @@
 @page "/settings"
 @implements IDisposable
 @inject ILibraryFolderService Folders
+@inject ILibraryService Libraries
 @inject IMovieCatalogService Catalog
 @inject ISettingsService AppSettings
 @inject ILibraryJobService Jobs
@@ -27,16 +28,16 @@
 else
 {
     <div class="settings-layout">
-        <section class="settings-section" aria-labelledby="folders-heading">
+        <section class="settings-section" aria-labelledby="libraries-heading">
             <div class="settings-section__intro">
-                <h2 id="folders-heading">Movie folders</h2>
-                <p>Each folder is scanned recursively for films. Everything inside <code>.movievault</code>, sample files and non-video files are ignored.</p>
+                <h2 id="libraries-heading">Libraries</h2>
+                <p>Each library has a name and one or more film folders. A folder can be added to more than one library, but not twice to the same library.</p>
                 <p>MovieListing expects one film per folder. Subfolders such as <code>Action</code> or <code>Thriller</code> are scanned automatically and never treated as genres.</p>
             </div>
             <div class="settings-section__body">
                 @if (_jobRunning)
                 {
-                    <p class="inline-alert inline-alert--info"><Icon Name="info" />Folder changes are paused while a library job is running.</p>
+                    <p class="inline-alert inline-alert--info"><Icon Name="info" />Library changes are paused while a library job is running.</p>
                 }
 
                 @if (!string.IsNullOrWhiteSpace(_folderMessage))
@@ -48,57 +49,117 @@ else
                     <p class="inline-alert inline-alert--error" role="alert"><Icon Name="alert" />@_folderError</p>
                 }
 
-                @if (_folders.Count == 0)
-                {
-                    <p class="settings-empty"><Icon Name="folder" Size="18" /> No film folders added yet. Add one below or browse for it.</p>
-                }
-                else
-                {
-                    <ul class="folder-list">
-                        @foreach (var folder in _folders)
-                        {
-                            <li class="folder-row">
-                                <span class="folder-row__icon"><Icon Name="folder" /></span>
-                                <div class="folder-row__info">
-                                    <code>@folder.Path</code>
-                                    <span>@(folder.LastScanUtc is null ? "Not scanned yet" : $"Last scanned {UiFormat.Date(folder.LastScanUtc)}")</span>
-                                </div>
-                                <button type="button" class="icon-btn icon-btn--danger" aria-label="Remove @folder.Path" title="Remove folder"
-                                        disabled="@_jobRunning" @onclick="() => _folderToRemove = folder">
-                                    <Icon Name="trash" Size="17" />
-                                </button>
-                            </li>
-                        }
-                    </ul>
-                }
-
-                <form class="folder-add" @onsubmit="AddFolderAsync" @onsubmit:preventDefault="true">
-                    <label class="field folder-add__field">
-                        <span>Folder path</span>
+                <form class="library-add" @onsubmit="AddLibraryAsync" @onsubmit:preventDefault="true">
+                    <label class="field library-add__field">
+                        <span>New library name</span>
                         <div class="input-with-icon">
                             <Icon Name="folder" Size="17" />
-                            <input type="text" class="input" placeholder="D:\Films" autocomplete="off" spellcheck="false"
-                                   @bind="_folderInput" @bind:event="oninput" disabled="@_jobRunning" aria-label="Folder path to add" />
+                            <input type="text" class="input" placeholder="e.g. Family films" autocomplete="off" spellcheck="false"
+                                   @bind="_newLibraryName" @bind:event="oninput" disabled="@_jobRunning" aria-label="New library name" />
                         </div>
                     </label>
-                    <button type="button" class="btn btn--secondary folder-add__browse" @onclick="OpenFolderBrowser" disabled="@_jobRunning">
-                        <Icon Name="folder-open" Size="17" /> Browse…
-                    </button>
-                    <button type="submit" class="btn btn--primary folder-add__submit" disabled="@(_jobRunning || string.IsNullOrWhiteSpace(_folderInput))">
-                        <Icon Name="plus" Size="17" /> Add folder
+                    <button type="submit" class="btn btn--primary" disabled="@(_jobRunning || string.IsNullOrWhiteSpace(_newLibraryName))">
+                        <Icon Name="plus" Size="17" /> Add library
                     </button>
                 </form>
 
-                @if (SuggestedFolderAvailable)
+                @if (_libraries.Count == 0)
                 {
-                    <p class="settings-suggestion">
-                        <Icon Name="info" Size="15" />
-                        <span>Found a film folder at <code>@AppSettings.DefaultLibraryPath</code>.</span>
-                        <button type="button" class="text-btn" @onclick="UseSuggestedFolder">Use this path</button>
-                    </p>
+                    <p class="settings-empty"><Icon Name="folder" Size="18" /> No libraries yet. Create one above, then add its film folders.</p>
+                }
+                else
+                {
+                    <div class="library-list">
+                        @foreach (var library in _libraries)
+                        {
+                            var folders = FoldersFor(library.Id);
+                            <article class="library-card" @key="library.Id">
+                                <header class="library-card__head">
+                                    @if (_renamingLibraryId == library.Id)
+                                    {
+                                        <form class="library-rename" @onsubmit="() => SaveRenameAsync(library)" @onsubmit:preventDefault="true">
+                                            <input type="text" class="input" aria-label="Library name" @bind="_renameDraft" @bind:event="oninput" disabled="@_jobRunning" />
+                                            <button type="submit" class="btn btn--primary btn--compact" disabled="@(_jobRunning || string.IsNullOrWhiteSpace(_renameDraft))">Save</button>
+                                            <button type="button" class="btn btn--ghost btn--compact" @onclick="CancelRename" disabled="@_jobRunning">Cancel</button>
+                                        </form>
+                                    }
+                                    else
+                                    {
+                                        <div class="library-card__title">
+                                            <span class="library-card__icon"><Icon Name="folder" Size="18" /></span>
+                                            <div>
+                                                <h3>@library.Name</h3>
+                                                <span>
+                                                    @(library.FolderCount == 1 ? "1 folder" : $"{library.FolderCount} folders") ·
+                                                    @(library.MovieCount == 1 ? "1 film" : $"{library.MovieCount} films")@(library.LastScanUtc is null ? string.Empty : $" · Last scan {UiFormat.Date(library.LastScanUtc)}")
+                                                </span>
+                                            </div>
+                                        </div>
+                                        <div class="library-card__actions">
+                                            <button type="button" class="btn btn--ghost btn--compact" @onclick="() => StartRename(library)" disabled="@_jobRunning">Rename</button>
+                                            <button type="button" class="icon-btn icon-btn--danger" aria-label="Delete @library.Name" title="Delete library"
+                                                    disabled="@_jobRunning" @onclick="() => _libraryToDelete = library">
+                                                <Icon Name="trash" Size="17" />
+                                            </button>
+                                        </div>
+                                    }
+                                </header>
+
+                                @if (folders.Count == 0)
+                                {
+                                    <p class="library-card__empty"><Icon Name="folder" Size="16" /> No film folders in this library yet. Add one below or browse for it.</p>
+                                }
+                                else
+                                {
+                                    <ul class="folder-list">
+                                        @foreach (var folder in folders)
+                                        {
+                                            <li class="folder-row" @key="folder.Id">
+                                                <span class="folder-row__icon"><Icon Name="folder" /></span>
+                                                <div class="folder-row__info">
+                                                    <code>@folder.Path</code>
+                                                    <span>@(folder.LastScanUtc is null ? "Not scanned yet" : $"Last scanned {UiFormat.Date(folder.LastScanUtc)}")</span>
+                                                </div>
+                                                <button type="button" class="icon-btn icon-btn--danger" aria-label="Remove @folder.Path" title="Remove folder"
+                                                        disabled="@_jobRunning" @onclick="() => _folderToRemove = folder">
+                                                    <Icon Name="trash" Size="17" />
+                                                </button>
+                                            </li>
+                                        }
+                                    </ul>
+                                }
+
+                                <form class="folder-add" @onsubmit="() => AddFolderAsync(library.Id)" @onsubmit:preventDefault="true">
+                                    <label class="field folder-add__field">
+                                        <span>Folder path for @library.Name</span>
+                                        <div class="input-with-icon">
+                                            <Icon Name="folder" Size="17" />
+                                            <input type="text" class="input" placeholder="D:\Films" autocomplete="off" spellcheck="false"
+                                                   value="@FolderInputFor(library.Id)" @oninput="e => SetFolderInput(library.Id, e)" disabled="@_jobRunning" aria-label="Folder path to add to @library.Name" />
+                                        </div>
+                                    </label>
+                                    <button type="button" class="btn btn--secondary folder-add__browse" @onclick="() => OpenFolderBrowser(library.Id)" disabled="@_jobRunning">
+                                        <Icon Name="folder-open" Size="17" /> Browse…
+                                    </button>
+                                    <button type="submit" class="btn btn--primary folder-add__submit" disabled="@(_jobRunning || string.IsNullOrWhiteSpace(FolderInputFor(library.Id)))">
+                                        <Icon Name="plus" Size="17" /> Add folder
+                                    </button>
+                                </form>
+
+                                @if (SuggestedFolderAvailableFor(library))
+                                {
+                                    <p class="settings-suggestion">
+                                        <Icon Name="info" Size="15" />
+                                        <span>Found a film folder at <code>@AppSettings.DefaultLibraryPath</code>.</span>
+                                        <button type="button" class="text-btn" @onclick="() => UseSuggestedFolder(library.Id)" disabled="@_jobRunning">Use this path</button>
+                                    </p>
+                                }
+                            </article>
+                        }
+                    </div>
                 }
 
-                <p class="settings-footnote">Removing a folder only drops it from MovieListing. Film files, <code>movie.nfo</code>, posters and backups inside the folder are never deleted.</p>
+                <p class="settings-footnote">Deleting a library or removing a folder only drops it from MovieListing's index. Film files, <code>movie.nfo</code>, posters and backups inside the folder are never deleted.</p>
             </div>
         </section>
 
@@ -239,7 +300,7 @@ else
 
 @if (_browserOpen)
 {
-    <FolderBrowserDialog InitialPath="@BrowserStartPath" Title="Choose a film folder" OnSelected="OnFolderSelected" OnCancel="() => _browserOpen = false" />
+    <FolderBrowserDialog InitialPath="@BrowserStartPath" Title="Choose a film folder" OnSelected="OnFolderSelectedAsync" OnCancel="() => _browserOpen = false" />
 }
 
 @if (_folderToRemove is not null)
@@ -248,6 +309,14 @@ else
                    Body="@($"'{_folderToRemove.Path}' and its files stay exactly where they are. Only MovieListing's index entries for this folder are removed. Re-adding it later restores metadata from saved NFOs.")"
                    ConfirmLabel="@(_removeBusy ? "Removing…" : "Remove folder")" Danger="true" IsBusy="_removeBusy"
                    OnConfirm="ConfirmRemoveFolderAsync" OnCancel="() => _folderToRemove = null" />
+}
+
+@if (_libraryToDelete is not null)
+{
+    <ConfirmDialog Title="@($"Delete the library \"{_libraryToDelete.Name}\"?")"
+                   Body="Its folders and films are removed from MovieListing's index only. Film files, movie.nfo, posters and backups on disk are not changed."
+                   ConfirmLabel="@(_deleteLibraryBusy ? "Deleting…" : "Delete library")" Danger="true" IsBusy="_deleteLibraryBusy"
+                   OnConfirm="ConfirmDeleteLibraryAsync" OnCancel="() => _libraryToDelete = null" />
 }
 
 @if (_confirmRemoveKey)
@@ -259,16 +328,24 @@ else
 }
 
 @code {
-    private IReadOnlyList<LibraryFolder> _folders = [];
+    private IReadOnlyList<LibrarySummary> _libraries = [];
+    private Dictionary<Guid, IReadOnlyList<LibraryFolder>> _foldersByLibrary = [];
+    private Dictionary<Guid, string> _folderInputs = [];
+    private string _newLibraryName = string.Empty;
+    private Guid? _renamingLibraryId;
+    private string _renameDraft = string.Empty;
+    private LibrarySummary? _libraryToDelete;
+    private bool _deleteLibraryBusy;
+
     private OmdbKeyState _keyState = new(false, null);
     private bool _loading = true;
     private bool _jobRunning;
     private bool _disposed;
 
-    private string _folderInput = string.Empty;
     private string? _folderError;
     private string? _folderMessage;
     private bool _browserOpen;
+    private Guid? _browserLibraryId;
     private LibraryFolder? _folderToRemove;
     private bool _removeBusy;
 
@@ -285,18 +362,39 @@ else
 
     private bool _keyBusy => _savingKey || _testingKey || _clearingKey;
 
-    private bool SuggestedFolderAvailable =>
-        !string.IsNullOrWhiteSpace(AppSettings.DefaultLibraryPath) &&
-        Directory.Exists(AppSettings.DefaultLibraryPath) &&
-        !_folders.Any(f => string.Equals(Path.TrimEndingDirectorySeparator(f.Path), Path.TrimEndingDirectorySeparator(AppSettings.DefaultLibraryPath), StringComparison.OrdinalIgnoreCase));
+    private IReadOnlyList<LibraryFolder> FoldersFor(Guid libraryId) =>
+        _foldersByLibrary.TryGetValue(libraryId, out var folders) ? folders : [];
+
+    private string FolderInputFor(Guid libraryId) =>
+        _folderInputs.TryGetValue(libraryId, out var value) ? value : string.Empty;
+
+    private void SetFolderInput(Guid libraryId, ChangeEventArgs args) =>
+        _folderInputs[libraryId] = args.Value?.ToString() ?? string.Empty;
+
+    private bool SuggestedFolderAvailableFor(LibrarySummary library)
+    {
+        if (string.IsNullOrWhiteSpace(AppSettings.DefaultLibraryPath) || !Directory.Exists(AppSettings.DefaultLibraryPath))
+        {
+            return false;
+        }
+
+        var suggested = Path.TrimEndingDirectorySeparator(Path.GetFullPath(AppSettings.DefaultLibraryPath));
+        return !FoldersFor(library.Id).Any(f =>
+            string.Equals(Path.TrimEndingDirectorySeparator(f.Path), suggested, StringComparison.OrdinalIgnoreCase));
+    }
 
     private string? BrowserStartPath
     {
         get
         {
-            var typed = _folderInput.Trim().Trim('"');
-            if (typed.Length > 0 && Directory.Exists(typed)) return typed;
-            if (_folders.Count > 0 && Directory.Exists(_folders[0].Path)) return _folders[0].Path;
+            if (_browserLibraryId is { } libraryId)
+            {
+                var typed = FolderInputFor(libraryId).Trim().Trim('"');
+                if (typed.Length > 0 && Directory.Exists(typed)) return typed;
+                var first = FoldersFor(libraryId).FirstOrDefault();
+                if (first is not null && Directory.Exists(first.Path)) return first.Path;
+            }
+
             if (!string.IsNullOrWhiteSpace(AppSettings.DefaultLibraryPath) && Directory.Exists(AppSettings.DefaultLibraryPath)) return AppSettings.DefaultLibraryPath;
             return null;
         }
@@ -313,10 +411,8 @@ else
     {
         try
         {
-            var foldersTask = Folders.GetFoldersAsync();
             var keyTask = AppSettings.GetOmdbKeyStateAsync();
-            await Task.WhenAll(foldersTask, keyTask);
-            _folders = await foldersTask;
+            await LoadLibrariesAsync();
             _keyState = await keyTask;
         }
         catch (Exception ex)
@@ -329,6 +425,19 @@ else
         }
     }
 
+    private async Task LoadLibrariesAsync()
+    {
+        var libraries = await Libraries.GetLibrariesAsync();
+        var foldersByLibrary = new Dictionary<Guid, IReadOnlyList<LibraryFolder>>();
+        foreach (var library in libraries)
+        {
+            foldersByLibrary[library.Id] = await Folders.GetFoldersAsync(library.Id);
+        }
+
+        _libraries = libraries;
+        _foldersByLibrary = foldersByLibrary;
+    }
+
     private void OnJobChanged()
     {
         _ = InvokeAsync(async () =>
@@ -338,41 +447,130 @@ else
             _jobRunning = Jobs.Current.IsRunning;
             if (wasRunning && !_jobRunning)
             {
-                _folders = await Folders.GetFoldersAsync();
+                await LoadLibrariesAsync();
             }
 
             StateHasChanged();
         });
     }
 
-    private void UseSuggestedFolder()
-    {
-        if (!string.IsNullOrWhiteSpace(AppSettings.DefaultLibraryPath))
-        {
-            _folderInput = AppSettings.DefaultLibraryPath;
-            _folderError = null;
-        }
-    }
-
-    private void OpenFolderBrowser()
-    {
-        _folderError = null;
-        _browserOpen = true;
-    }
-
-    private async Task OnFolderSelected(string path)
-    {
-        _browserOpen = false;
-        _folderInput = path;
-        await AddFolderAsync();
-    }
-
-    private async Task AddFolderAsync()
+    private async Task AddLibraryAsync()
     {
         if (_jobRunning) return;
         _folderError = null;
         _folderMessage = null;
-        if (string.IsNullOrWhiteSpace(_folderInput))
+        if (string.IsNullOrWhiteSpace(_newLibraryName))
+        {
+            _folderError = "Enter a library name.";
+            return;
+        }
+
+        try
+        {
+            var created = await Libraries.CreateLibraryAsync(_newLibraryName);
+            _newLibraryName = string.Empty;
+            await LoadLibrariesAsync();
+            _folderMessage = $"Created library \"{created.Name}\". Add a film folder to it below.";
+        }
+        catch (InvalidOperationException ex)
+        {
+            _folderError = ex.Message;
+        }
+    }
+
+    private void StartRename(LibrarySummary library)
+    {
+        _folderError = null;
+        _folderMessage = null;
+        _renamingLibraryId = library.Id;
+        _renameDraft = library.Name;
+    }
+
+    private void CancelRename()
+    {
+        _renamingLibraryId = null;
+        _renameDraft = string.Empty;
+    }
+
+    private async Task SaveRenameAsync(LibrarySummary library)
+    {
+        if (_jobRunning) return;
+        _folderError = null;
+        _folderMessage = null;
+        try
+        {
+            var renamed = await Libraries.RenameLibraryAsync(library.Id, _renameDraft);
+            CancelRename();
+            await LoadLibrariesAsync();
+            _folderMessage = $"Renamed library to \"{renamed.Name}\".";
+        }
+        catch (InvalidOperationException ex)
+        {
+            _folderError = ex.Message;
+        }
+    }
+
+    private async Task ConfirmDeleteLibraryAsync()
+    {
+        if (_libraryToDelete is null || _deleteLibraryBusy) return;
+        _deleteLibraryBusy = true;
+        _folderError = null;
+        _folderMessage = null;
+        try
+        {
+            var deleted = _libraryToDelete;
+            await Libraries.DeleteLibraryAsync(deleted.Id);
+            _libraryToDelete = null;
+            _folderInputs.Remove(deleted.Id);
+            if (_renamingLibraryId == deleted.Id)
+            {
+                CancelRename();
+            }
+
+            await LoadLibrariesAsync();
+            _folderMessage = $"Deleted library \"{deleted.Name}\" from MovieListing. Its files were not changed.";
+        }
+        catch (Exception ex)
+        {
+            _folderError = "The library could not be deleted. " + ex.Message;
+        }
+        finally
+        {
+            _deleteLibraryBusy = false;
+        }
+    }
+
+    private void UseSuggestedFolder(Guid libraryId)
+    {
+        if (!string.IsNullOrWhiteSpace(AppSettings.DefaultLibraryPath))
+        {
+            _folderInputs[libraryId] = AppSettings.DefaultLibraryPath;
+            _folderError = null;
+        }
+    }
+
+    private void OpenFolderBrowser(Guid libraryId)
+    {
+        _folderError = null;
+        _browserLibraryId = libraryId;
+        _browserOpen = true;
+    }
+
+    private async Task OnFolderSelectedAsync(string path)
+    {
+        _browserOpen = false;
+        if (_browserLibraryId is not { } libraryId) return;
+        _folderInputs[libraryId] = path;
+        await AddFolderAsync(libraryId);
+    }
+
+    private async Task AddFolderAsync(Guid libraryId)
+    {
+        if (_jobRunning) return;
+        _folderError = null;
+        _folderMessage = null;
+        var path = FolderInputFor(libraryId);
+        if (string.IsNullOrWhiteSpace(path))
         {
             _folderError = "Enter a folder path or browse for it.";
             return;
@@ -380,9 +578,9 @@ else
 
         try
         {
-            var added = await Folders.AddFolderAsync(_folderInput);
-            _folderInput = string.Empty;
-            _folders = await Folders.GetFoldersAsync();
+            var added = await Folders.AddFolderAsync(libraryId, path);
+            _folderInputs[libraryId] = string.Empty;
+            await LoadLibrariesAsync();
             _folderMessage = $"Added {added.Path}. Run Scan & fetch info from the Library to index it.";
         }
         catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or ArgumentException)
@@ -401,9 +599,9 @@ else
         {
             var removedPath = _folderToRemove.Path;
             await Folders.RemoveFolderAsync(_folderToRemove.Id);
-            _folders = await Folders.GetFoldersAsync();
-            _folderMessage = $"Removed {removedPath} from MovieListing. Its files were not changed.";
             _folderToRemove = null;
+            await LoadLibrariesAsync();
+            _folderMessage = $"Removed {removedPath} from MovieListing. Its files were not changed.";
         }
         catch (Exception ex)
         {

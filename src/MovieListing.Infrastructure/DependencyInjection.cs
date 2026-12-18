@@ -1,3 +1,5 @@
+using System.Data;
+using System.Data.Common;
 using System.Net.Http.Headers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -26,10 +28,12 @@ public static class DependencyInjection
         services.AddSingleton<ISettingsService, SettingsService>();
         services.AddSingleton<IMovieFileStore, Storage.MovieFileStore>();
         services.AddSingleton<ILibraryJobService, LibraryJobService>();
+        services.AddSingleton<ILibraryChangeNotifier, LibraryChangeNotifier>();
 
         var connectionString = $"Data Source={Path.Combine(options.AppDataDirectory, "catalog.db")};Default Timeout=10";
         services.AddDbContextFactory<MovieListingDbContext>(builder => builder.UseSqlite(connectionString));
 
+        services.AddScoped<ILibraryService, LibraryService>();
         services.AddScoped<ILibraryFolderService, LibraryFolderService>();
         services.AddScoped<IMovieCatalogService, MovieCatalogService>();
         services.AddScoped<IMovieMetadataService, MovieMetadataService>();
@@ -73,6 +77,7 @@ public static class DependencyInjection
         await using var db = await factory.CreateDbContextAsync(ct).ConfigureAwait(false);
         await db.Database.EnsureCreatedAsync(ct).ConfigureAwait(false);
         await EnsureAddedColumnsAsync(db, ct).ConfigureAwait(false);
+        await EnsureLibrarySchemaAsync(db, ct).ConfigureAwait(false);
         await db.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;", ct).ConfigureAwait(false);
     }
 
@@ -128,5 +133,138 @@ public static class DependencyInjection
                 await connection.CloseAsync().ConfigureAwait(false);
             }
         }
+    }
+
+    /// <summary>
+    /// Upgrades a catalog created before multiple libraries existed: adds the Libraries table,
+    /// attaches every existing folder to a default "Movies" library, and replaces the old
+    /// global folder indexes with per-library composite unique indexes.
+    /// </summary>
+    private static async Task EnsureLibrarySchemaAsync(MovieListingDbContext db, CancellationToken ct)
+    {
+        var connection = db.Database.GetDbConnection();
+        var shouldClose = connection.State != ConnectionState.Open;
+        if (shouldClose)
+        {
+            await connection.OpenAsync(ct).ConfigureAwait(false);
+        }
+
+        try
+        {
+            await ExecuteAsync(connection, """
+                CREATE TABLE IF NOT EXISTS "Libraries" (
+                    "Id" TEXT NOT NULL CONSTRAINT "PK_Libraries" PRIMARY KEY,
+                    "Name" TEXT NOT NULL,
+                    "CreatedUtc" TEXT NOT NULL
+                );
+                """, ct).ConfigureAwait(false);
+            await ExecuteAsync(connection,
+                "CREATE UNIQUE INDEX IF NOT EXISTS \"IX_Libraries_Name\" ON \"Libraries\" (\"Name\");",
+                ct).ConfigureAwait(false);
+
+            var folderColumns = await ReadColumnsAsync(connection, "LibraryFolders", ct).ConfigureAwait(false);
+            if (!folderColumns.Contains("LibraryId"))
+            {
+                await ExecuteAsync(connection,
+                    "ALTER TABLE \"LibraryFolders\" ADD COLUMN \"LibraryId\" TEXT NULL;",
+                    ct).ConfigureAwait(false);
+            }
+
+            var orphanCount = await ExecuteScalarLongAsync(
+                connection,
+                "SELECT COUNT(*) FROM \"LibraryFolders\" WHERE \"LibraryId\" IS NULL OR \"LibraryId\" = '';",
+                ct).ConfigureAwait(false);
+
+            if (orphanCount > 0)
+            {
+                var defaultLibraryId = await ExecuteScalarStringAsync(
+                    connection,
+                    "SELECT \"Id\" FROM \"Libraries\" ORDER BY \"CreatedUtc\" LIMIT 1;",
+                    ct).ConfigureAwait(false);
+
+                if (string.IsNullOrWhiteSpace(defaultLibraryId))
+                {
+                    // EF Core stores Guid values as uppercase TEXT in SQLite; match that format.
+                    defaultLibraryId = Guid.NewGuid().ToString().ToUpperInvariant();
+                    await using var insert = connection.CreateCommand();
+                    insert.CommandText = "INSERT INTO \"Libraries\" (\"Id\", \"Name\", \"CreatedUtc\") VALUES ($id, $name, $created);";
+                    var idParameter = insert.CreateParameter();
+                    idParameter.ParameterName = "$id";
+                    idParameter.Value = defaultLibraryId;
+                    insert.Parameters.Add(idParameter);
+                    var nameParameter = insert.CreateParameter();
+                    nameParameter.ParameterName = "$name";
+                    nameParameter.Value = "Movies";
+                    insert.Parameters.Add(nameParameter);
+                    var createdParameter = insert.CreateParameter();
+                    createdParameter.ParameterName = "$created";
+                    createdParameter.Value = DateTime.UtcNow.ToString("O");
+                    insert.Parameters.Add(createdParameter);
+                    await insert.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                }
+
+                await using var update = connection.CreateCommand();
+                update.CommandText = "UPDATE \"LibraryFolders\" SET \"LibraryId\" = $id WHERE \"LibraryId\" IS NULL OR \"LibraryId\" = '';";
+                var updateParameter = update.CreateParameter();
+                updateParameter.ParameterName = "$id";
+                updateParameter.Value = defaultLibraryId;
+                update.Parameters.Add(updateParameter);
+                await update.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
+
+            await ExecuteAsync(connection, "DROP INDEX IF EXISTS \"IX_LibraryFolders_Path\";", ct).ConfigureAwait(false);
+            await ExecuteAsync(connection,
+                "CREATE UNIQUE INDEX IF NOT EXISTS \"IX_LibraryFolders_LibraryId_Path\" ON \"LibraryFolders\" (\"LibraryId\", \"Path\");",
+                ct).ConfigureAwait(false);
+
+            await ExecuteAsync(connection, "DROP INDEX IF EXISTS \"IX_Movies_FolderPath\";", ct).ConfigureAwait(false);
+            await ExecuteAsync(connection,
+                "CREATE UNIQUE INDEX IF NOT EXISTS \"IX_Movies_LibraryFolderId_FolderPath\" ON \"Movies\" (\"LibraryFolderId\", \"FolderPath\");",
+                ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (shouldClose)
+            {
+                await connection.CloseAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static async Task ExecuteAsync(DbConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+    }
+
+    private static async Task<HashSet<string>> ReadColumnsAsync(DbConnection connection, string table, CancellationToken ct)
+    {
+        var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"PRAGMA table_info(\"{table}\");";
+        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        {
+            columns.Add(reader.GetString(1));
+        }
+
+        return columns;
+    }
+
+    private static async Task<long> ExecuteScalarLongAsync(DbConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        var value = await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        return value is null or DBNull ? 0 : Convert.ToInt64(value);
+    }
+
+    private static async Task<string?> ExecuteScalarStringAsync(DbConnection connection, string sql, CancellationToken ct)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        var value = await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        return value is null or DBNull ? null : Convert.ToString(value);
     }
 }

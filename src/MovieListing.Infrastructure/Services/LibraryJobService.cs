@@ -88,7 +88,7 @@ public sealed class LibraryJobService(
 
                 using var scanScope = scopeFactory.CreateScope();
                 var scanner = scanScope.ServiceProvider.GetRequiredService<LibraryScanner>();
-                scan = await scanner.ScanAsync(folder =>
+                scan = await scanner.ScanAsync(request.LibraryId, folder =>
                 {
                     Update(s => s with { Message = $"Scanning {folder}" });
                 }, ct).ConfigureAwait(false);
@@ -101,6 +101,11 @@ public sealed class LibraryJobService(
                 await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
                 IQueryable<Movie> query = db.Movies.AsNoTracking();
+                if (request.LibraryId is { } libraryId)
+                {
+                    query = query.Where(m => m.LibraryFolder!.LibraryId == libraryId);
+                }
+
                 if (request.MovieIds is { Count: > 0 } ids)
                 {
                     query = query.Where(m => ids.Contains(m.Id));
