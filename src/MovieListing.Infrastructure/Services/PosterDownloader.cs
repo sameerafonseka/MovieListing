@@ -65,17 +65,31 @@ public sealed class PosterDownloader(HttpClient http)
             // Only formats accepted by both Plex and Jellyfin are stored.
             if (bytes.Length >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF)
             {
-                return new DownloadedPoster(bytes, ".jpg");
+                return new DownloadedPoster(PreparePoster(bytes, ".jpg", uri), ".jpg");
             }
 
             if (bytes.Length >= 8 &&
                 bytes[0] == 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4E && bytes[3] == 0x47 &&
                 bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A)
             {
-                return new DownloadedPoster(bytes, ".png");
+                return new DownloadedPoster(PreparePoster(bytes, ".png", uri), ".png");
             }
 
             throw new PosterDownloadException("The poster was not a JPEG or PNG image.");
         }
     }
+
+    private static byte[] PreparePoster(byte[] bytes, string extension, Uri sourceUri)
+    {
+        if (OperatingSystem.IsWindows() && IsFilmsLkUri(sourceUri))
+        {
+            return FilmsLkPosterCropper.CropFooterIfPresent(bytes, extension);
+        }
+
+        return bytes;
+    }
+
+    private static bool IsFilmsLkUri(Uri uri) =>
+        uri.Host.Equals("films.lk", StringComparison.OrdinalIgnoreCase) ||
+        uri.Host.Equals("www.films.lk", StringComparison.OrdinalIgnoreCase);
 }
