@@ -69,7 +69,7 @@ public interface IImdbParentsGuideClient
 public interface IMovieMetadataService
 {
     Task<MetadataApplyResult> FetchAsync(Guid movieId, bool force, string? imdbIdOverride = null, CancellationToken ct = default);
-    Task<MetadataApplyResult> FetchAsync(Guid movieId, bool force, MetadataSource source, string sourceId, CancellationToken ct = default);
+    Task<MetadataApplyResult> FetchAsync(Guid movieId, bool force, MetadataSource source, string sourceId, bool replaceExistingFiles = false, CancellationToken ct = default);
     Task<IReadOnlyList<MovieCandidate>> SearchAsync(string query, int? year, MetadataSource source = MetadataSource.Omdb, CancellationToken ct = default);
     Task<MetadataApplyResult> ResolveConflictAsync(Guid movieId, ConflictAction action, CancellationToken ct = default);
 }

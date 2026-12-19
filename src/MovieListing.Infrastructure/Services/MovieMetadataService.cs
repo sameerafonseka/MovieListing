@@ -192,18 +192,29 @@ public sealed class MovieMetadataService(
         var selection = string.IsNullOrWhiteSpace(imdbIdOverride)
             ? null
             : new MatchSelection(MetadataSource.Omdb, imdbIdOverride.Trim());
-        return FetchInternalAsync(movieId, force, selection, ct);
+        return FetchInternalAsync(movieId, force, selection, replaceExistingFiles: false, ct);
     }
 
-    public Task<MetadataApplyResult> FetchAsync(Guid movieId, bool force, MetadataSource source, string sourceId, CancellationToken ct = default)
+    public Task<MetadataApplyResult> FetchAsync(
+        Guid movieId,
+        bool force,
+        MetadataSource source,
+        string sourceId,
+        bool replaceExistingFiles = false,
+        CancellationToken ct = default)
     {
         var selection = string.IsNullOrWhiteSpace(sourceId)
             ? null
             : new MatchSelection(source, sourceId.Trim());
-        return FetchInternalAsync(movieId, force, selection, ct);
+        return FetchInternalAsync(movieId, force, selection, replaceExistingFiles, ct);
     }
 
-    private async Task<MetadataApplyResult> FetchInternalAsync(Guid movieId, bool force, MatchSelection? manualSelection, CancellationToken ct)
+    private async Task<MetadataApplyResult> FetchInternalAsync(
+        Guid movieId,
+        bool force,
+        MatchSelection? manualSelection,
+        bool replaceExistingFiles,
+        CancellationToken ct)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var movie = await db.Movies
@@ -235,22 +246,43 @@ public sealed class MovieMetadataService(
             return MetadataApplyResult.Conflict(movie.ErrorMessage ?? "Existing files in this folder need a decision.");
         }
 
-        if (fileStore.HasUnownedFileConflict(movie.FolderPath, state, ignoreKeptFlags: manual, out var conflictingFiles))
+        string? backupNotice = null;
+        var hasUnownedFileConflict = fileStore.HasUnownedFileConflict(
+            movie.FolderPath, state, ignoreKeptFlags: manual, out var conflictingFiles);
+        if (hasUnownedFileConflict)
         {
             if (manual)
             {
-                return MetadataApplyResult.Failed(
-                    $"This folder already has {conflictingFiles}. Use Replace with OMDb on the film page to back up the existing files before changing the match.");
-            }
+                if (!replaceExistingFiles)
+                {
+                    return MetadataApplyResult.Conflict(
+                        $"This folder already has {conflictingFiles}. Confirm to back up the existing files before replacing them.",
+                        SplitConflictFiles(conflictingFiles));
+                }
 
-            movie.State = MetadataState.Conflict;
-            movie.ErrorMessage = $"Existing {conflictingFiles} found in this folder.";
-            movie.CandidatesJson = null;
-            movie.NoticeMessage = null;
-            movie.NfoKeptExternal = state.NfoKeptExternal;
-            movie.PosterKeptExternal = state.PosterKeptExternal;
-            await db.SaveChangesAsync(ct).ConfigureAwait(false);
-            return MetadataApplyResult.Conflict(movie.ErrorMessage);
+                try
+                {
+                    var backupDirectory = fileStore.BackupConflictingFiles(movie.FolderPath, state);
+                    fileStore.SaveState(movie.FolderPath, state);
+                    backupNotice = $"Existing files were backed up to {Path.GetRelativePath(movie.FolderPath, backupDirectory)}.";
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    logger.LogWarning(ex, "Could not back up existing metadata files for {MovieId}.", movie.Id);
+                    return MetadataApplyResult.Failed("The existing files could not be backed up. Check that the film folder is writable and try again.");
+                }
+            }
+            else
+            {
+                movie.State = MetadataState.Conflict;
+                movie.ErrorMessage = $"Existing {conflictingFiles} found in this folder.";
+                movie.CandidatesJson = null;
+                movie.NoticeMessage = null;
+                movie.NfoKeptExternal = state.NfoKeptExternal;
+                movie.PosterKeptExternal = state.PosterKeptExternal;
+                await db.SaveChangesAsync(ct).ConfigureAwait(false);
+                return MetadataApplyResult.Conflict(movie.ErrorMessage);
+            }
         }
 
         var existingNfo = fileStore.GetExistingNfoPath(movie.FolderPath);
@@ -535,8 +567,13 @@ public sealed class MovieMetadataService(
 
         return MetadataApplyResult.Matched(
             $"{movie.Title} updated from {sourceLabel}.",
-            movie.NoticeMessage);
+            CombineNotices(backupNotice, movie.NoticeMessage));
     }
+
+    private static IReadOnlyList<string> SplitConflictFiles(string? description) =>
+        string.IsNullOrWhiteSpace(description)
+            ? []
+            : description.Split(", ", StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     private static bool TryGetStoredSourceTarget(Movie movie, out MetadataSource source, out string sourceId)
     {

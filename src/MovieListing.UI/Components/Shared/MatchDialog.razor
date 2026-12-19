@@ -134,6 +134,17 @@
     </section>
 </div>
 
+@if (_conflictCandidate is not null)
+{
+    <ConfirmDialog Title="Replace existing files?"
+                   Body="@ConflictDialogBody"
+                   ConfirmLabel="@(_replacingConflict ? "Backing up & replacing…" : "Back up & replace")"
+                   Danger="true"
+                   IsBusy="@_replacingConflict"
+                   OnConfirm="ConfirmReplaceAsync"
+                   OnCancel="CancelReplace" />
+}
+
 @code {
     [Parameter, EditorRequired] public Movie Movie { get; set; } = default!;
     [Parameter] public bool IsBlocked { get; set; }
@@ -155,6 +166,18 @@
     private bool _hasSearched;
     private string? _applyingKey;
     private string? _error;
+    private MovieCandidate? _conflictCandidate;
+    private IReadOnlyList<string> _conflictFiles = [];
+    private bool _replacingConflict;
+
+    private string ConflictDialogBody
+    {
+        get
+        {
+            var files = _conflictFiles.Count > 0 ? string.Join(", ", _conflictFiles) : "existing metadata files";
+            return $"This folder already has {files}. MovieListing will move the existing file(s) to .movievault/backups/ first, then save the new match. Nothing is deleted.";
+        }
+    }
 
     private bool IsDirectReference => _source switch
     {
@@ -294,7 +317,7 @@
 
     private async Task ApplyAsync(MovieCandidate candidate)
     {
-        if (_applyingKey is not null || IsBlocked)
+        if (_applyingKey is not null || _replacingConflict || _conflictCandidate is not null || IsBlocked)
         {
             return;
         }
@@ -319,14 +342,72 @@
             _applyingKey = null;
         }
 
+        if (result.Outcome == FetchOutcome.Conflict)
+        {
+            _conflictCandidate = candidate;
+            _conflictFiles = result.ConflictingFiles;
+            _error = null;
+            return;
+        }
+
         await OnApplied.InvokeAsync(result);
+    }
+
+    private async Task ConfirmReplaceAsync()
+    {
+        if (_replacingConflict || _conflictCandidate is null)
+        {
+            return;
+        }
+
+        var candidate = _conflictCandidate;
+        _replacingConflict = true;
+        _error = null;
+        StateHasChanged();
+        await Task.Delay(25);
+
+        MetadataApplyResult result;
+        try
+        {
+            result = await Metadata.FetchAsync(
+                Movie.Id, force: true, candidate.Source, candidate.Key, replaceExistingFiles: true);
+        }
+        catch (Exception ex)
+        {
+            result = MetadataApplyResult.Failed("The match could not be applied. " + ex.Message);
+        }
+        finally
+        {
+            _replacingConflict = false;
+        }
+
+        _conflictCandidate = null;
+        _conflictFiles = [];
+        if (result.Outcome == FetchOutcome.Conflict)
+        {
+            _error = result.Message;
+            return;
+        }
+
+        await OnApplied.InvokeAsync(result);
+    }
+
+    private void CancelReplace()
+    {
+        if (_replacingConflict)
+        {
+            return;
+        }
+
+        _conflictCandidate = null;
+        _conflictFiles = [];
     }
 
     private static string KeyOf(MovieCandidate candidate) => $"{candidate.Source}:{candidate.Key}";
 
     private async Task Close()
     {
-        if (_applyingKey is null)
+        if (_applyingKey is null && !_replacingConflict && _conflictCandidate is null)
         {
             await OnClose.InvokeAsync();
         }

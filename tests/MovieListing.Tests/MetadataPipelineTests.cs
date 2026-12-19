@@ -458,6 +458,56 @@ public class MetadataPipelineTests
     }
 
     [Fact]
+    public async Task Manual_Match_With_Existing_Nfo_Asks_For_Confirmation_Then_Backs_Up_And_Replaces()
+    {
+        using var temp = new TempDirectory();
+        await using var app = await TestApp.CreateAsync(temp);
+        var folder = TestApp.CreateMovieFolder(app.LibraryDirectory, BallerinaFolder, BallerinaVideo);
+        var existingNfoPath = Path.Combine(folder, "movie - Copy.nfo");
+        var originalBytes = Encoding.UTF8.GetBytes(SampleNfo.ExistingFilm);
+        await File.WriteAllBytesAsync(existingNfoPath, originalBytes);
+        await AddFolderAsync(app);
+        await ScanAsync(app);
+
+        using (var scope = app.Services.CreateScope())
+        {
+            var catalog = scope.ServiceProvider.GetRequiredService<IMovieCatalogService>();
+            var metadata = scope.ServiceProvider.GetRequiredService<IMovieMetadataService>();
+            var movieId = (await catalog.SearchAsync(new MovieQuery())).Items.Single().Id;
+
+            // The first attempt reports the conflict instead of writing anything.
+            var conflict = await metadata.FetchAsync(
+                movieId, force: true, MetadataSource.Omdb, FakeOmdbClient.BallerinaId);
+            Assert.Equal(FetchOutcome.Conflict, conflict.Outcome);
+            Assert.Contains("movie - Copy.nfo", conflict.Message);
+            Assert.Equal(["movie - Copy.nfo"], conflict.ConflictingFiles);
+            Assert.Equal(originalBytes, await File.ReadAllBytesAsync(existingNfoPath));
+            Assert.False(Directory.Exists(Path.Combine(folder, ".movievault", "backups")));
+
+            // After confirmation the existing file is backed up, then the manual match is saved.
+            var replaced = await metadata.FetchAsync(
+                movieId, force: true, MetadataSource.Omdb, FakeOmdbClient.BallerinaId, replaceExistingFiles: true);
+            Assert.Equal(FetchOutcome.Matched, replaced.Outcome);
+            Assert.NotNull(replaced.Notice);
+            Assert.Contains("backed up", replaced.Notice);
+
+            var movie = await catalog.GetMovieAsync(movieId);
+            Assert.Equal(MetadataState.Matched, movie!.State);
+            Assert.Equal(FakeOmdbClient.BallerinaId, movie.ImdbId);
+            Assert.Equal("Ballerina", movie.Title);
+        }
+
+        Assert.False(File.Exists(existingNfoPath));
+        Assert.True(File.Exists(Path.Combine(folder, "movie.nfo")));
+        Assert.True(File.Exists(Path.Combine(folder, "poster.jpg")));
+        var backupFile = Assert.Single(
+            Directory.EnumerateFiles(Path.Combine(folder, ".movievault", "backups"), "movie - Copy.nfo", SearchOption.AllDirectories));
+        Assert.Equal(originalBytes, await File.ReadAllBytesAsync(backupFile));
+        var nfo = NfoDocument.ParseFile(Path.Combine(folder, "movie.nfo"));
+        Assert.Equal("Ballerina", nfo!.Title);
+    }
+
+    [Fact]
     public async Task Metadata_Is_Restored_From_Folder_Sidecars_When_The_Index_Is_Empty()
     {
         using var temp = new TempDirectory();

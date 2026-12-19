@@ -114,6 +114,9 @@ public sealed class MetadataApplyResult
     public string? Notice { get; init; }
     public int CandidateCount { get; init; }
 
+    /// <summary>Names of existing files that need confirmation before a manual match can replace them.</summary>
+    public IReadOnlyList<string> ConflictingFiles { get; init; } = [];
+
     /// <summary>True when the rest of the current job cannot succeed (invalid key, quota reached).</summary>
     public bool AbortRemaining { get; init; }
 
@@ -126,8 +129,8 @@ public sealed class MetadataApplyResult
     public static MetadataApplyResult Failed(string message, bool abortRemaining = false) =>
         new() { Outcome = FetchOutcome.Failed, Message = message, AbortRemaining = abortRemaining };
 
-    public static MetadataApplyResult Conflict(string message) =>
-        new() { Outcome = FetchOutcome.Conflict, Message = message };
+    public static MetadataApplyResult Conflict(string message, IReadOnlyList<string>? conflictingFiles = null) =>
+        new() { Outcome = FetchOutcome.Conflict, Message = message, ConflictingFiles = conflictingFiles ?? [] };
 
     public static MetadataApplyResult Skipped(string message) =>
         new() { Outcome = FetchOutcome.Skipped, Message = message };

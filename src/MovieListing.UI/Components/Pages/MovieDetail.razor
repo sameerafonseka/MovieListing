@@ -383,6 +383,15 @@ else
                        ConfirmLabel="@(_replaceBusy ? "Replacing…" : "Back up & replace")"
                        IsBusy="_replaceBusy" OnConfirm="ReplaceKeptMetadataAsync" OnCancel="() => _replaceOpen = false" />
     }
+
+    @if (_candidateConflict is not null)
+    {
+        <ConfirmDialog Title="Replace existing files?"
+                       Body="@CandidateConflictBody"
+                       ConfirmLabel="@(_candidateReplaceBusy ? "Backing up & replacing…" : "Back up & replace")"
+                       Danger="true" IsBusy="_candidateReplaceBusy"
+                       OnConfirm="ConfirmReplaceCandidateAsync" OnCancel="CancelCandidateConflict" />
+    }
 }
 
 @code {
@@ -398,13 +407,27 @@ else
     private bool _conflictBusy;
     private ConflictAction? _pendingConflictAction;
     private string? _applyingImdbId;
+    private MovieCandidate? _candidateConflict;
+    private IReadOnlyList<string> _candidateConflictFiles = [];
+    private bool _candidateReplaceBusy;
     private string? _message;
     private string? _error;
     private Guid? _loadedId;
     private bool _disposed;
 
     private bool IsBusy =>
-        _job.IsRunning || _replaceBusy || _conflictBusy || _applyingImdbId is not null;
+        _job.IsRunning || _replaceBusy || _conflictBusy || _candidateReplaceBusy || _applyingImdbId is not null;
+
+    private string CandidateConflictBody
+    {
+        get
+        {
+            var files = _candidateConflictFiles.Count > 0
+                ? string.Join(", ", _candidateConflictFiles)
+                : "existing metadata files";
+            return $"This folder already has {files}. MovieListing will move the existing file(s) to .movievault/backups/ first, then save the new match. Nothing is deleted.";
+        }
+    }
 
     private string BackHref => _movie?.LibraryFolder is { } folder ? $"/libraries/{folder.LibraryId}" : "/";
 
@@ -431,6 +454,8 @@ else
         _error = null;
         _fixOpen = false;
         _replaceOpen = false;
+        _candidateConflict = null;
+        _candidateConflictFiles = [];
         _job = Jobs.Current;
         await LoadMovieAsync(showLoading: true);
     }
@@ -561,10 +586,12 @@ else
         _applyingImdbId = candidate.Key;
         _message = null;
         _error = null;
+        StateHasChanged();
+        await Task.Delay(25);
+        MetadataApplyResult? result = null;
         try
         {
-            var result = await Metadata.FetchAsync(Id, force: true, candidate.Source, candidate.Key);
-            CaptureResult(result);
+            result = await Metadata.FetchAsync(Id, force: true, candidate.Source, candidate.Key);
         }
         catch (Exception ex)
         {
@@ -575,7 +602,63 @@ else
             _applyingImdbId = null;
         }
 
+        if (result?.Outcome == FetchOutcome.Conflict)
+        {
+            _candidateConflict = candidate;
+            _candidateConflictFiles = result.ConflictingFiles;
+            return;
+        }
+
+        if (result is not null)
+        {
+            CaptureResult(result);
+        }
+
         await LoadMovieAsync();
+    }
+
+    private async Task ConfirmReplaceCandidateAsync()
+    {
+        if (_candidateConflict is null || _candidateReplaceBusy) return;
+        var candidate = _candidateConflict;
+        _candidateReplaceBusy = true;
+        _message = null;
+        _error = null;
+        StateHasChanged();
+        await Task.Delay(25);
+        MetadataApplyResult result;
+        try
+        {
+            result = await Metadata.FetchAsync(
+                Id, force: true, candidate.Source, candidate.Key, replaceExistingFiles: true);
+        }
+        catch (Exception ex)
+        {
+            result = MetadataApplyResult.Failed("That match could not be applied. " + ex.Message);
+        }
+        finally
+        {
+            _candidateReplaceBusy = false;
+        }
+
+        _candidateConflict = null;
+        _candidateConflictFiles = [];
+        if (result.Outcome == FetchOutcome.Conflict)
+        {
+            _error = result.Message;
+            await LoadMovieAsync();
+            return;
+        }
+
+        CaptureResult(result);
+        await LoadMovieAsync();
+    }
+
+    private void CancelCandidateConflict()
+    {
+        if (_candidateReplaceBusy) return;
+        _candidateConflict = null;
+        _candidateConflictFiles = [];
     }
 
     private async Task HandleMatchAppliedAsync(MetadataApplyResult result)
