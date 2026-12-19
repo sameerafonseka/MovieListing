@@ -1,7 +1,7 @@
 @page "/"
 @page "/library"
 @page "/libraries/{LibraryId:guid}"
-@implements IDisposable
+@implements IAsyncDisposable
 @using Microsoft.JSInterop
 @inject IMovieCatalogService Catalog
 @inject ILibraryFolderService Folders
@@ -288,16 +288,19 @@ else
             }
         </div>
 
-        @if (_result.HasMore)
+        @if (_result.HasMore || _loadMoreError is not null)
         {
-            <div class="load-more">
-                <button type="button" class="btn btn--secondary" @onclick="LoadMoreAsync" disabled="@_loading">
-                    @if (_loading)
-                    {
-                        <span class="spinner spinner--dark" aria-hidden="true"></span>
-                    }
-                    Show more films
-                </button>
+            <div class="scroll-sentinel" @ref="_loadMoreSentinel" aria-live="polite">
+                @if (_loadingMore)
+                {
+                    <span class="spinner spinner--dark" aria-hidden="true"></span>
+                    <span>Loading more films…</span>
+                }
+                else if (_loadMoreError is not null)
+                {
+                    <span>@_loadMoreError</span>
+                    <button type="button" class="text-btn" @onclick="RetryLoadMoreAsync">Try again</button>
+                }
             </div>
         }
     }
@@ -330,6 +333,8 @@ else
     private IReadOnlyList<LibraryFolder> _folders = [];
     private LibraryJobSnapshot _job = new();
     private bool _loading = true;
+    private bool _loadingMore;
+    private string? _loadMoreError;
     private bool _drawerOpen;
     private bool _addingSuggested;
     private string? _error;
@@ -339,6 +344,13 @@ else
     private bool _disposed;
     private Guid? _currentLibraryId;
     private bool _hasLoaded;
+
+    private int _resultsVersion;
+    private ElementReference _loadMoreSentinel;
+    private IJSObjectReference? _infiniteScrollModule;
+    private DotNetObjectReference<Library>? _dotNetRef;
+    private readonly string _scrollObserverId = $"library-scroll-{Guid.NewGuid():N}";
+    private bool _scrollObserverAttached;
 
     private string Heading => _library?.Name ?? "All films";
 
@@ -427,23 +439,81 @@ else
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if (!firstRender || _disposed) return;
-        try
+        if (_disposed) return;
+        if (firstRender)
         {
-            var saved = await JS.InvokeAsync<string?>("localStorage.getItem", PosterSizeStorageKey);
-            if (int.TryParse(saved, NumberStyles.Integer, CultureInfo.InvariantCulture, out var size))
+            try
             {
-                var clamped = Math.Clamp(size, LibraryViewState.MinPosterSize, LibraryViewState.MaxPosterSize);
-                if (clamped != View.PosterSize)
+                var saved = await JS.InvokeAsync<string?>("localStorage.getItem", PosterSizeStorageKey);
+                if (int.TryParse(saved, NumberStyles.Integer, CultureInfo.InvariantCulture, out var size))
                 {
-                    View.PosterSize = clamped;
-                    StateHasChanged();
+                    var clamped = Math.Clamp(size, LibraryViewState.MinPosterSize, LibraryViewState.MaxPosterSize);
+                    if (clamped != View.PosterSize)
+                    {
+                        View.PosterSize = clamped;
+                        StateHasChanged();
+                    }
                 }
             }
+            catch (Exception)
+            {
+                // Remembering the poster size across visits is optional.
+            }
+        }
+
+        await SyncInfiniteScrollAsync();
+    }
+
+    private async Task SyncInfiniteScrollAsync()
+    {
+        if (_disposed) return;
+        try
+        {
+            var shouldObserve = !_loading && !_loadingMore && _loadMoreError is null && _result is { HasMore: true };
+            if (!shouldObserve)
+            {
+                await DetachInfiniteScrollAsync();
+                return;
+            }
+
+            if (_scrollObserverAttached)
+            {
+                return;
+            }
+
+            _infiniteScrollModule ??= await JS.InvokeAsync<IJSObjectReference>(
+                "import", "./_content/MovieListing.UI/js/infinite-scroll.js");
+            _dotNetRef ??= DotNetObjectReference.Create(this);
+            await _infiniteScrollModule.InvokeVoidAsync(
+                "observe", _scrollObserverId, _loadMoreSentinel, _dotNetRef);
+            _scrollObserverAttached = true;
         }
         catch (Exception)
         {
-            // Remembering the poster size across visits is optional.
+            // Infinite scrolling is progressive enhancement; the grid still works if JS is unavailable.
+        }
+    }
+
+    private async Task DetachInfiniteScrollAsync()
+    {
+        if (!_scrollObserverAttached)
+        {
+            return;
+        }
+
+        _scrollObserverAttached = false;
+        if (_infiniteScrollModule is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _infiniteScrollModule.InvokeVoidAsync("disconnect", _scrollObserverId);
+        }
+        catch (Exception)
+        {
+            // The circuit may already be gone while the page is closing.
         }
     }
 
@@ -485,7 +555,11 @@ else
     private async Task LoadAllAsync(bool initial = false)
     {
         if (_disposed) return;
+        var version = ++_resultsVersion;
+        _loadingMore = false;
+        _loadMoreError = null;
         _error = null;
+        await DetachInfiniteScrollAsync();
         if (initial) _loading = true;
 
         try
@@ -500,6 +574,8 @@ else
                 : Task.FromResult<IReadOnlyList<LibraryFolder>>([]);
             await Task.WhenAll(resultTask, statsTask, genresTask, librariesTask, foldersTask);
 
+            if (version != _resultsVersion || _disposed) return;
+
             _result = await resultTask;
             _stats = await statsTask;
             _genres = await genresTask;
@@ -513,35 +589,53 @@ else
         }
         catch (Exception ex)
         {
-            _error = "The library could not be loaded. " + ex.Message;
+            if (version == _resultsVersion)
+            {
+                _error = "The library could not be loaded. " + ex.Message;
+            }
         }
         finally
         {
-            _loading = false;
+            if (version == _resultsVersion)
+            {
+                _loading = false;
+            }
         }
     }
 
     private async Task ReloadResultsAsync()
     {
         if (_disposed) return;
+        var version = ++_resultsVersion;
+        _loadingMore = false;
+        _loadMoreError = null;
         _error = null;
         _loading = true;
+        await DetachInfiniteScrollAsync();
         StateHasChanged();
         try
         {
             var resultTask = Catalog.SearchAsync(View.BuildQuery());
             var statsTask = Catalog.GetStatsAsync(LibraryId);
             await Task.WhenAll(resultTask, statsTask);
+            if (version != _resultsVersion || _disposed) return;
+
             _result = await resultTask;
             _stats = await statsTask;
         }
         catch (Exception ex)
         {
-            _error = "The library could not be refreshed. " + ex.Message;
+            if (version == _resultsVersion)
+            {
+                _error = "The library could not be refreshed. " + ex.Message;
+            }
         }
         finally
         {
-            _loading = false;
+            if (version == _resultsVersion)
+            {
+                _loading = false;
+            }
         }
     }
 
@@ -748,17 +842,119 @@ else
         await ReloadResultsAsync();
     }
 
-    private async Task LoadMoreAsync()
+    [JSInvokable]
+    public async Task OnInfiniteScrollTriggered()
     {
-        View.PageSize += LibraryViewState.DefaultPageSize;
-        await ReloadResultsAsync();
+        if (_disposed || _loading || _loadingMore || _result is not { HasMore: true })
+        {
+            return;
+        }
+
+        await InvokeAsync(LoadMoreAsync);
     }
 
-    public void Dispose()
+    private async Task LoadMoreAsync()
+    {
+        if (_disposed || _loading || _loadingMore || _result is not { HasMore: true } current)
+        {
+            return;
+        }
+
+        var version = _resultsVersion;
+        _loadingMore = true;
+        _loadMoreError = null;
+        await DetachInfiniteScrollAsync();
+        StateHasChanged();
+
+        try
+        {
+            var query = View.BuildQuery() with
+            {
+                Skip = current.Items.Count,
+                Take = LibraryViewState.DefaultPageSize
+            };
+            var next = await Catalog.SearchAsync(query);
+            if (_disposed || version != _resultsVersion)
+            {
+                return;
+            }
+
+            var merged = current.Items.ToList();
+            var knownIds = merged.Select(m => m.Id).ToHashSet();
+            foreach (var movie in next.Items)
+            {
+                if (knownIds.Add(movie.Id))
+                {
+                    merged.Add(movie);
+                }
+            }
+
+            // If a page yields nothing new while still claiming more results, stop instead of looping.
+            var total = next.Items.Count == 0 && merged.Count < next.TotalCount
+                ? merged.Count
+                : next.TotalCount;
+            _result = next with { Items = merged, Skip = 0, TotalCount = total };
+        }
+        catch (Exception ex)
+        {
+            if (version == _resultsVersion)
+            {
+                _loadMoreError = "More films could not be loaded. " + ex.Message;
+            }
+        }
+        finally
+        {
+            if (version == _resultsVersion)
+            {
+                _loadingMore = false;
+                if (!_disposed)
+                {
+                    StateHasChanged();
+                }
+            }
+        }
+    }
+
+    private async Task RetryLoadMoreAsync()
+    {
+        if (_disposed || _loadingMore)
+        {
+            return;
+        }
+
+        _loadMoreError = null;
+        await LoadMoreAsync();
+    }
+
+    public async ValueTask DisposeAsync()
     {
         _disposed = true;
+        _scrollObserverAttached = false;
         Jobs.Changed -= OnJobChanged;
         _searchCts?.Cancel();
         _searchCts?.Dispose();
+
+        if (_infiniteScrollModule is not null)
+        {
+            try
+            {
+                await _infiniteScrollModule.InvokeVoidAsync("disconnect", _scrollObserverId);
+            }
+            catch (Exception)
+            {
+                // The circuit may already be gone while the page is closing.
+            }
+
+            try
+            {
+                await _infiniteScrollModule.DisposeAsync();
+            }
+            catch (Exception)
+            {
+                // Ignore disposal failures from a disconnected JS runtime.
+            }
+        }
+
+        _dotNetRef?.Dispose();
     }
 }

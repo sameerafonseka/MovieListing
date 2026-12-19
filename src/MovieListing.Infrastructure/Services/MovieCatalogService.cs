@@ -108,11 +108,11 @@ public sealed class MovieCatalogService(IDbContextFactory<MovieListingDbContext>
 
         filtered = query.Sort switch
         {
-            MovieSort.YearDesc => filtered.OrderBy(m => m.Year == null).ThenByDescending(m => m.Year).ThenBy(m => m.Title),
-            MovieSort.ImdbDesc => filtered.OrderBy(m => m.ImdbRating == null).ThenByDescending(m => m.ImdbRating).ThenBy(m => m.Title),
-            MovieSort.AddedDesc => filtered.OrderByDescending(m => m.AddedUtc).ThenBy(m => m.Title),
-            MovieSort.RuntimeAsc => filtered.OrderBy(m => m.RuntimeMinutes == null).ThenBy(m => m.RuntimeMinutes).ThenBy(m => m.Title),
-            _ => filtered.OrderBy(m => m.Title)
+            MovieSort.YearDesc => filtered.OrderBy(m => m.Year == null).ThenByDescending(m => m.Year).ThenBy(m => m.Title).ThenBy(m => m.Id),
+            MovieSort.ImdbDesc => filtered.OrderBy(m => m.ImdbRating == null).ThenByDescending(m => m.ImdbRating).ThenBy(m => m.Title).ThenBy(m => m.Id),
+            MovieSort.AddedDesc => filtered.OrderByDescending(m => m.AddedUtc).ThenBy(m => m.Title).ThenBy(m => m.Id),
+            MovieSort.RuntimeAsc => filtered.OrderBy(m => m.RuntimeMinutes == null).ThenBy(m => m.RuntimeMinutes).ThenBy(m => m.Title).ThenBy(m => m.Id),
+            _ => filtered.OrderBy(m => m.Title).ThenBy(m => m.Id)
         };
 
         var items = await filtered
