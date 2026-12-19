@@ -11,7 +11,8 @@ A local-only film catalog for Windows, built with Blazor Server and .NET 10. Poi
   - `.movievault/movie.json` — MovieListing's own state: provider, timestamps, ownership hashes and backups.
 - Filter by minimum IMDb rating, one or more US parental ratings (or Not rated / Unknown), genre, release year range and maximum runtime.
 - Search by title, actor or director. Sort by title, IMDb rating, year, recently added or runtime.
-- Review uncertain matches instead of silently attaching the wrong film. **Fix match** searches OMDb manually, accepts a film title, a bare IMDb ID (`tt0133093`) or an IMDb title URL (`https://www.imdb.com/title/tt0133093/`), shows posters, and links every result to its IMDb page. OMDb short search records that omit a poster are checked against the full title record to fill in the artwork when available.
+- Review uncertain matches instead of silently attaching the wrong film. **Fix match** searches OMDb, TMDB (with an optional API key or read access token) or films.lk (no key needed), accepts a film title, a bare IMDb ID (`tt0133093`) or an IMDb title URL (`https://www.imdb.com/title/tt0133093/`), shows posters, and links every result to its source page. This lets Sinhala films that are missing from IMDb/OMDb still be matched through TMDB or films.lk. OMDb short search records that omit a poster are checked against the full title record to fill in the artwork when available.
+- Matches from TMDB or films.lk save their provider ID in `.movievault/movie.json` (TMDB also writes a standard `tmdb` unique ID into `movie.nfo`), so **Refresh details** keeps using the same source instead of searching OMDb again.
 - Existing `movie.nfo` or `poster.jpg` files are never overwritten silently. Choose **Use existing files** or **Back up & fetch from OMDb**; backups go to `.movievault/backups/<timestamp>/`.
 - Refresh or re-fetch individual films from the detail page.
 
@@ -20,6 +21,7 @@ A local-only film catalog for Windows, built with Blazor Server and .NET 10. Poi
 - Windows 10 or 11
 - [.NET 10 SDK](https://dotnet.microsoft.com/download) (the project also builds with a newer SDK that can target .NET 10)
 - An OMDb API key: <https://www.omdbapi.com/apikey.aspx>
+- Optional: a TMDB API key (v3) or API Read Access Token (v4) to use TMDB in Fix match: <https://www.themoviedb.org/settings/api>. films.lk in Fix match needs no key.
 - To build the desktop host: the .NET MAUI Windows workload (`dotnet workload install maui-windows`). Running the published desktop app also requires the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) (already present on Windows 11).
 
 No streaming or playback is included. The web app listens only on `http://127.0.0.1:5187` and has no accounts or network sharing.
@@ -106,9 +108,9 @@ $env:MovieListing__AppDataDirectory = 'D:\Somewhere\MovieListingData'
 $env:MovieListing__DefaultLibraryPath = 'E:\Movies'
 ```
 
-- **App data** defaults to `%LOCALAPPDATA%\MovieListing` and holds `catalog.db` (the SQLite index) and `settings.json` (the encrypted OMDb key).
+- **App data** defaults to `%LOCALAPPDATA%\MovieListing` and holds `catalog.db` (the SQLite index) and `settings.json` (the encrypted OMDb and TMDB keys).
 - Existing catalogs are upgraded automatically on startup: folders already configured are moved into a default library named **Movies**, and new indexes allow folders to be shared between libraries.
-- The API key is encrypted with Windows DPAPI for the current Windows user.
+- API keys are encrypted with Windows DPAPI for the current Windows user.
 - Library folders and the catalog index can be rebuilt from the files saved in film folders.
 
 ## Project layout
@@ -116,7 +118,7 @@ $env:MovieListing__DefaultLibraryPath = 'E:\Movies'
 ```text
 src/
   MovieListing.Core/            Domain models, parser, matcher-independent contracts, UI-agnostic interfaces
-  MovieListing.Infrastructure/  SQLite/EF Core, scanner, OMDb client, NFO writer/reader, file ownership, job runner
+  MovieListing.Infrastructure/  SQLite/EF Core, scanner, OMDb/TMDB/films.lk clients, NFO writer/reader, file ownership, job runner
   MovieListing.UI/              Razor Class Library: pages, shared components, styles, local fonts
   MovieListing.Server/          Blazor Web App host, poster endpoint, local settings
   MovieListing.Desktop/         .NET MAUI Blazor Hybrid Windows desktop host
@@ -137,11 +139,12 @@ The UI and core services are kept separate from the hosts so both the web app an
 dotnet test
 ```
 
-The pipeline tests use temporary film folders, a fake OMDb client and an in-memory poster server. They never touch `D:\Films`.
+The pipeline tests use temporary film folders, fake OMDb/TMDB/films.lk clients and an in-memory poster server. They never touch `D:\Films`.
 
 ## Notes and limits
 
-- OMDb is queried over the network only for searches, details and poster downloads. An invalid or missing key is reported in Settings and in the scan summary.
+- OMDb is the automatic scan/fetch provider; TMDB and films.lk are available as manual **Fix match** sources (and films.lk remains the poster fallback for Sinhala films). Providers are queried over the network only for searches, details and poster downloads. An invalid or missing OMDb key is reported in Settings and in the scan summary.
+- Metadata from TMDB and films.lk is saved in the same `movie.nfo` and `poster.jpg` format; when a provider has no IMDb ID, the NFO is written without an IMDb ID.
 - OMDb supplies one poster per film. No backdrop/fanart is saved in the first version.
 - Folder availability is checked on every scan. An unavailable drive keeps its previous index entries instead of deleting them.
 - Removing a library folder or deleting a library from Settings removes only MovieListing's index entries; files in the folder, including `.movievault`, stay on disk.

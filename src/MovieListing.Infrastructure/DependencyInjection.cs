@@ -53,11 +53,15 @@ public static class DependencyInjection
             client.DefaultRequestHeaders.UserAgent.ParseAdd("MovieListing/1.0 (local movie library)");
         });
 
-        services.AddHttpClient<IFilmsLkPosterFinder, FilmsLkPosterFinder>(client =>
+        services.AddHttpClient<IFilmsLkPosterFinder, FilmsLkPosterFinder>(ConfigureFilmsLkClient);
+        services.AddHttpClient<IFilmsLkClient, FilmsLkPosterFinder>(ConfigureFilmsLkClient);
+
+        services.AddHttpClient<ITmdbClient, TmdbClient>(client =>
         {
-            client.BaseAddress = new Uri("https://www.films.lk/");
-            client.Timeout = TimeSpan.FromSeconds(20);
+            client.BaseAddress = new Uri("https://api.themoviedb.org/3/");
+            client.Timeout = TimeSpan.FromSeconds(25);
             client.DefaultRequestHeaders.UserAgent.ParseAdd("MovieListing/1.0 (local movie library)");
+            client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         });
 
         services.AddHttpClient<IImdbParentsGuideClient, ImdbParentsGuideClient>(client =>
@@ -67,6 +71,13 @@ public static class DependencyInjection
         });
 
         return services;
+    }
+
+    private static void ConfigureFilmsLkClient(HttpClient client)
+    {
+        client.BaseAddress = new Uri("https://www.films.lk/");
+        client.Timeout = TimeSpan.FromSeconds(20);
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("MovieListing/1.0 (local movie library)");
     }
 
     /// <summary>Creates the local catalog on first launch. Safe to call on every start.</summary>
@@ -91,7 +102,8 @@ public static class DependencyInjection
         [
             ("Movies", "SexNuditySeverity", "INTEGER NOT NULL DEFAULT 0"),
             ("Movies", "ViolenceSeverity", "INTEGER NOT NULL DEFAULT 0"),
-            ("Movies", "ParentsGuideFetchedUtc", "TEXT NULL")
+            ("Movies", "ParentsGuideFetchedUtc", "TEXT NULL"),
+            ("Movies", "SourceId", "TEXT NULL")
         ];
 
         var connection = db.Database.GetDbConnection();

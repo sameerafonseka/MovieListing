@@ -91,6 +91,14 @@ public static class NfoDocument
             root.Add(new XElement("id", metadata.ImdbId.Trim()));
         }
 
+        if (!string.IsNullOrWhiteSpace(metadata.TmdbId))
+        {
+            root.Add(new XElement("uniqueid",
+                new XAttribute("type", "tmdb"),
+                new XAttribute("default", string.IsNullOrWhiteSpace(metadata.ImdbId) ? "true" : "false"),
+                metadata.TmdbId.Trim()));
+        }
+
         var document = new XDocument(new XDeclaration("1.0", "utf-8", "yes"), root);
         using var stream = new MemoryStream();
         using (var writer = XmlWriter.Create(stream, new XmlWriterSettings
@@ -167,7 +175,8 @@ public static class NfoDocument
                 .Where(v => !string.IsNullOrWhiteSpace(v))),
             Language = JoinChildren(root, "language"),
             Country = JoinChildren(root, "country"),
-            ImdbId = ParseImdbId(root)
+            ImdbId = ParseImdbId(root),
+            TmdbId = ParseTmdbId(root)
         };
 
         metadata.ParentalRating = ParentalRatings.Normalize(metadata.RatedRaw);
@@ -240,6 +249,24 @@ public static class NfoDocument
 
     private static bool LooksLikeImdbId(string? value) =>
         !string.IsNullOrWhiteSpace(value) && Regex.IsMatch(value.Trim(), @"^tt\d{5,12}$", RegexOptions.IgnoreCase);
+
+    private static string? ParseTmdbId(XElement root)
+    {
+        foreach (var unique in root.Elements().Where(e => e.Name.LocalName.Equals("uniqueid", StringComparison.OrdinalIgnoreCase)))
+        {
+            var type = (string?)unique.Attribute("type");
+            if (string.Equals(type, "tmdb", StringComparison.OrdinalIgnoreCase))
+            {
+                var value = unique.Value.Trim();
+                if (value.Length > 0 && value.All(char.IsAsciiDigit))
+                {
+                    return value;
+                }
+            }
+        }
+
+        return null;
+    }
 
     private static void AddIfNotEmpty(XElement parent, string name, string? value)
     {

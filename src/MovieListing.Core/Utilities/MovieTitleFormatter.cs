@@ -147,7 +147,7 @@ public static partial class MovieTitleFormatter
     private static string Normalize(string value) =>
         WhitespaceRegex().Replace(value.Trim(), " ");
 
-    [GeneratedRegex(@"[\u0D80-\u0DFF]+(?:\s+[\u0D80-\u0DFF]+)*")]
+    [GeneratedRegex(@"[\u0D80-\u0DFF\u200C\u200D]+(?:\s+[\u0D80-\u0DFF\u200C\u200D]+)*")]
     private static partial Regex SinhalaRunRegex();
 
     [GeneratedRegex(@"\s+")]

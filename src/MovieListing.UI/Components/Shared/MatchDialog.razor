@@ -7,8 +7,8 @@
             <div>
                 <h2 id="match-dialog-title" class="modal-card__title">Fix match</h2>
                 <p class="modal-card__body">
-                    Searching for <strong>@MovieTitleFormatter.Format(Movie)</strong>. Pick the OMDb result that belongs to this folder,
-                    or search by IMDb ID or IMDb title link.
+                    Searching for <strong>@MovieTitleFormatter.Format(Movie)</strong>. Pick the result that belongs to this folder,
+                    or switch between OMDb, TMDB and films.lk.
                 </p>
             </div>
             <button type="button" class="icon-btn" aria-label="Close match search" @onclick="Close" autofocus>
@@ -16,18 +16,32 @@
             </button>
         </header>
 
+        <div class="match__sources" role="tablist" aria-label="Metadata source">
+            @foreach (var option in SourceOptions)
+            {
+                var optionSource = option.Source;
+                var active = _source == optionSource;
+                <button type="button" role="tab" aria-selected="@(active ? "true" : "false")"
+                        class="match-source @(active ? "is-active" : string.Empty)"
+                        disabled="@(_searching || _applyingKey is not null)"
+                        @onclick="() => ChangeSourceAsync(optionSource)">
+                    @option.Label
+                </button>
+            }
+        </div>
+
         <form class="match__search" @onsubmit="SearchAsync" @onsubmit:preventDefault="true">
             <label class="field match__search-title">
-                <span>@(IsImdbQuery ? "IMDb reference" : "Title, IMDb ID or IMDb link")</span>
+                <span>@SearchLabel</span>
                 <input type="text" class="input" @bind="_query" @bind:event="oninput"
-                       placeholder="Film title, tt0133093 or https://www.imdb.com/title/tt0133093/" autocomplete="off" spellcheck="false" />
+                       placeholder="@SearchPlaceholder" autocomplete="off" spellcheck="false" />
             </label>
             <label class="field match__search-year">
                 <span>Year</span>
                 <input type="number" class="input" @bind="_yearText" placeholder="Any" inputmode="numeric"
                        disabled="@IsImdbQuery" title="@(IsImdbQuery ? "Year is ignored when searching by IMDb ID or link" : null)" />
             </label>
-            <button type="submit" class="btn btn--primary match__search-btn" disabled="@(_searching || _applyingId is not null)">
+            <button type="submit" class="btn btn--primary match__search-btn" disabled="@(_searching || _applyingKey is not null)">
                 @if (_searching)
                 {
                     <span class="spinner" aria-hidden="true"></span>
@@ -42,7 +56,7 @@
 
         <p class="match__helper">
             <Icon Name="info" Size="15" />
-            <span>Search by film title, or paste an IMDb ID (<code>tt…</code>) or an IMDb title URL to jump straight to that film. The year is only used for title searches.</span>
+            <span>@HelperText</span>
         </p>
 
         @if (IsBlocked)
@@ -58,22 +72,24 @@
         <div class="match__results" aria-live="polite">
             @if (_searching && _results.Count == 0)
             {
-                <div class="match__empty"><span class="spinner spinner--dark" aria-hidden="true"></span> Searching OMDb…</div>
+                <div class="match__empty"><span class="spinner spinner--dark" aria-hidden="true"></span> Searching @MetadataSources.Name(_source)…</div>
             }
             else if (_hasSearched && _results.Count == 0 && string.IsNullOrWhiteSpace(_error))
             {
                 <div class="match__empty">
                     <Icon Name="search" Size="24" />
-                    <strong>No OMDb results</strong>
-                    <span>Try another title, clear the year, or paste an IMDb ID / IMDb title link.</span>
+                    <strong>No @MetadataSources.Name(_source) results</strong>
+                    <span>@EmptyHint</span>
                 </div>
             }
             else
             {
                 @foreach (var candidate in _results)
                 {
-                    var isCurrent = string.Equals(candidate.ImdbId, Movie.ImdbId, StringComparison.OrdinalIgnoreCase);
-                    var imdbUrl = ImdbReference.GetTitleUrl(candidate.ImdbId);
+                    var isCurrent = MetadataSources.IsCurrentMatch(Movie, candidate);
+                    var sourceUrl = MetadataSources.GetCandidateUrl(candidate);
+                    var sourceName = MetadataSources.Name(candidate.Source);
+                    var applying = _applyingKey == KeyOf(candidate);
                     <article class="match-result @(isCurrent ? "is-current" : string.Empty)">
                         <div class="match-result__poster">
                             <PosterImage Src="@candidate.PosterUrl" Title="@candidate.Title" Note="" />
@@ -81,29 +97,35 @@
                         <div class="match-result__info">
                             <div class="match-result__heading">
                                 <h3>@candidate.Title</h3>
+                                <span class="source-badge">@sourceName</span>
                                 @if (isCurrent)
                                 {
                                     <span class="mini-badge">Current match</span>
                                 }
                             </div>
+                            @if (!string.IsNullOrWhiteSpace(candidate.OriginalTitle) &&
+                                 !candidate.OriginalTitle.Equals(candidate.Title, StringComparison.OrdinalIgnoreCase))
+                            {
+                                <p class="match-result__original">@candidate.OriginalTitle</p>
+                            }
                             <p class="match-result__meta">
                                 <span>@(candidate.Year?.ToString() ?? "Year unknown")</span>
                                 <span class="meta-sep" aria-hidden="true"></span>
-                                <span class="mono-id">@candidate.ImdbId</span>
+                                <span class="mono-id">@MetadataSources.GetCandidateReference(candidate)</span>
                             </p>
-                            <a class="imdb-link" href="@imdbUrl" target="_blank" rel="noopener noreferrer"
-                               title="Open this film on IMDb in a new tab" aria-label="Open @candidate.Title on IMDb in a new tab">
-                                <span class="imdb-link__url">@imdbUrl</span>
+                            <a class="imdb-link" href="@sourceUrl" target="_blank" rel="noopener noreferrer"
+                               title="Open this film on @sourceName in a new tab" aria-label="Open @candidate.Title on @sourceName in a new tab">
+                                <span class="imdb-link__url">@sourceUrl</span>
                                 <Icon Name="external" Size="13" />
                             </a>
                         </div>
-                        <button type="button" class="btn btn--secondary btn--compact" disabled="@(IsBlocked || _applyingId is not null)"
+                        <button type="button" class="btn btn--secondary btn--compact" disabled="@(IsBlocked || _applyingKey is not null)"
                                 @onclick="() => ApplyAsync(candidate)">
-                            @if (_applyingId == candidate.ImdbId)
+                            @if (applying)
                             {
                                 <span class="spinner spinner--dark" aria-hidden="true"></span>
                             }
-                            <span>@(_applyingId == candidate.ImdbId ? "Saving…" : "Use this match")</span>
+                            <span>@(applying ? "Saving…" : "Use this match")</span>
                         </button>
                     </article>
                 }
@@ -118,26 +140,102 @@
     [Parameter] public EventCallback OnClose { get; set; }
     [Parameter] public EventCallback<MetadataApplyResult> OnApplied { get; set; }
 
+    private static readonly (MetadataSource Source, string Label)[] SourceOptions =
+    [
+        (MetadataSource.Omdb, MetadataSources.OmdbName),
+        (MetadataSource.Tmdb, MetadataSources.TmdbName),
+        (MetadataSource.FilmsLk, MetadataSources.FilmsLkName)
+    ];
+
     private string _query = string.Empty;
     private string _yearText = string.Empty;
+    private MetadataSource _source = MetadataSource.Omdb;
     private List<MovieCandidate> _results = [];
     private bool _searching;
     private bool _hasSearched;
-    private string? _applyingId;
+    private string? _applyingKey;
     private string? _error;
 
-    private bool IsImdbQuery => ImdbReference.TryParseImdbId(_query, out _);
+    private bool IsImdbQuery =>
+        _source == MetadataSource.Omdb &&
+        ImdbReference.TryParseImdbId(_query, out _);
+
+    private string SearchLabel
+    {
+        get
+        {
+            if (IsImdbQuery)
+            {
+                return "IMDb reference";
+            }
+
+            return _source switch
+            {
+                MetadataSource.Tmdb => "TMDB title",
+                MetadataSource.FilmsLk => "films.lk title",
+                _ => "Title, IMDb ID or IMDb link"
+            };
+        }
+    }
+
+    private string SearchPlaceholder => _source switch
+    {
+        MetadataSource.Tmdb => "Film title",
+        MetadataSource.FilmsLk => "English or Sinhala film title",
+        _ => "Film title, tt0133093 or https://www.imdb.com/title/tt0133093/"
+    };
+
+    private string HelperText
+    {
+        get
+        {
+            switch (_source)
+            {
+                case MetadataSource.Tmdb:
+                    return "Search TMDB by film title. Add a free TMDB API key or read access token in Settings to use this source.";
+                case MetadataSource.FilmsLk:
+                    return "Search films.lk by the English or Sinhala title. films.lk needs no API key.";
+                default:
+                    return "Search by film title, or paste an IMDb ID (tt…) or an IMDb title URL to jump straight to that film. The year is only used for title searches.";
+            }
+        }
+    }
+
+    private string EmptyHint => _source switch
+    {
+        MetadataSource.Tmdb => "Try another title, clear the year, or check the TMDB key in Settings.",
+        MetadataSource.FilmsLk => "Try the English or Sinhala title, or clear the year.",
+        _ => "Try another title, clear the year, or paste an IMDb ID / IMDb title link."
+    };
 
     protected override async Task OnInitializedAsync()
     {
         _query = Movie.Title;
         _yearText = Movie.Year?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
+        _source = MetadataSources.FromStoredName(Movie.Source);
         await SearchAsync();
+    }
+
+    private async Task ChangeSourceAsync(MetadataSource source)
+    {
+        if (_searching || _applyingKey is not null || _source == source)
+        {
+            return;
+        }
+
+        _source = source;
+        _error = null;
+        _hasSearched = false;
+        _results = [];
+        if (!string.IsNullOrWhiteSpace(_query))
+        {
+            await SearchAsync();
+        }
     }
 
     private async Task SearchAsync()
     {
-        if (_searching || _applyingId is not null)
+        if (_searching || _applyingKey is not null)
         {
             return;
         }
@@ -146,7 +244,9 @@
         _hasSearched = false;
         if (string.IsNullOrWhiteSpace(_query))
         {
-            _error = "Enter a film title, an IMDb ID, or an IMDb title link.";
+            _error = _source == MetadataSource.Omdb
+                ? "Enter a film title, an IMDb ID, or an IMDb title link."
+                : "Enter a film title.";
             return;
         }
 
@@ -166,7 +266,7 @@
         _searching = true;
         try
         {
-            _results = (await Metadata.SearchAsync(_query.Trim(), year)).ToList();
+            _results = (await Metadata.SearchAsync(_query.Trim(), year, _source)).ToList();
         }
         catch (Exception ex)
         {
@@ -182,17 +282,17 @@
 
     private async Task ApplyAsync(MovieCandidate candidate)
     {
-        if (_applyingId is not null || IsBlocked)
+        if (_applyingKey is not null || IsBlocked)
         {
             return;
         }
 
-        _applyingId = candidate.ImdbId;
+        _applyingKey = KeyOf(candidate);
         _error = null;
         MetadataApplyResult result;
         try
         {
-            result = await Metadata.FetchAsync(Movie.Id, force: true, candidate.ImdbId);
+            result = await Metadata.FetchAsync(Movie.Id, force: true, candidate.Source, candidate.Key);
         }
         catch (Exception ex)
         {
@@ -200,15 +300,17 @@
         }
         finally
         {
-            _applyingId = null;
+            _applyingKey = null;
         }
 
         await OnApplied.InvokeAsync(result);
     }
 
+    private static string KeyOf(MovieCandidate candidate) => $"{candidate.Source}:{candidate.Key}";
+
     private async Task Close()
     {
-        if (_applyingId is null)
+        if (_applyingKey is null)
         {
             await OnClose.InvokeAsync();
         }

@@ -14,6 +14,7 @@ public sealed class MovieSidecarState
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
     public string? ImdbId { get; set; }
     public string? Source { get; set; }
+    public string? SourceId { get; set; }
     public DateTime? MetadataFetchedUtc { get; set; }
     public DateTime? UpdatedUtc { get; set; }
     public string? NfoFileName { get; set; }

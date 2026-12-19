@@ -154,6 +154,6 @@ public static partial class MovieNameParser
     [GeneratedRegex(@"-[A-Za-z0-9]+$")]
     private static partial Regex TrailingGroupRegex();
 
-    [GeneratedRegex(@"\s*[-–—|:]?\s*[\u0D80-\u0DFF]+(?:\s+[\u0D80-\u0DFF]+)*")]
+    [GeneratedRegex(@"\s*[-–—|:]?\s*[\u0D80-\u0DFF\u200C\u200D]+(?:\s+[\u0D80-\u0DFF\u200C\u200D]+)*")]
     private static partial Regex SinhalaSegmentRegex();
 }

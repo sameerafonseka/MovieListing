@@ -216,6 +216,14 @@ public sealed partial class LibraryScanner(
         var source = string.IsNullOrWhiteSpace(state.Source) ? "Existing NFO" : state.Source;
         MovieMapper.Apply(movie, metadata, source);
         movie.ImdbId ??= state.ImdbId;
+        if (string.IsNullOrWhiteSpace(movie.SourceId))
+        {
+            movie.SourceId = !string.IsNullOrWhiteSpace(state.SourceId)
+                ? state.SourceId
+                : MetadataSources.FromStoredName(source) == MetadataSource.Omdb
+                    ? state.ImdbId ?? metadata.ImdbId
+                    : metadata.TmdbId;
+        }
         movie.State = MetadataState.Matched;
         movie.ErrorMessage = null;
         movie.NoticeMessage = null;

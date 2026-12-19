@@ -11,6 +11,9 @@ public interface ISettingsService
     Task<OmdbKeyState> GetOmdbKeyStateAsync(CancellationToken ct = default);
     Task<string?> GetOmdbApiKeyAsync(CancellationToken ct = default);
     Task SaveOmdbApiKeyAsync(string? apiKey, CancellationToken ct = default);
+    Task<TmdbKeyState> GetTmdbKeyStateAsync(CancellationToken ct = default);
+    Task<string?> GetTmdbCredentialAsync(CancellationToken ct = default);
+    Task SaveTmdbCredentialAsync(string? credential, CancellationToken ct = default);
 }
 
 public interface ILibraryService
@@ -51,6 +54,13 @@ public interface IOmdbClient
     Task<OmdbTestResult> TestApiKeyAsync(string apiKey, CancellationToken ct = default);
 }
 
+public interface ITmdbClient
+{
+    Task<IReadOnlyList<TmdbSearchItem>> SearchAsync(string credential, string title, int? year, CancellationToken ct = default);
+    Task<TmdbMovie> GetByTmdbIdAsync(string credential, string tmdbId, CancellationToken ct = default);
+    Task<TmdbTestResult> TestCredentialAsync(string credential, CancellationToken ct = default);
+}
+
 public interface IImdbParentsGuideClient
 {
     Task<ParentsGuideRatings?> GetAsync(string imdbId, CancellationToken ct = default);
@@ -59,7 +69,8 @@ public interface IImdbParentsGuideClient
 public interface IMovieMetadataService
 {
     Task<MetadataApplyResult> FetchAsync(Guid movieId, bool force, string? imdbIdOverride = null, CancellationToken ct = default);
-    Task<IReadOnlyList<MovieCandidate>> SearchAsync(string query, int? year, CancellationToken ct = default);
+    Task<MetadataApplyResult> FetchAsync(Guid movieId, bool force, MetadataSource source, string sourceId, CancellationToken ct = default);
+    Task<IReadOnlyList<MovieCandidate>> SearchAsync(string query, int? year, MetadataSource source = MetadataSource.Omdb, CancellationToken ct = default);
     Task<MetadataApplyResult> ResolveConflictAsync(Guid movieId, ConflictAction action, CancellationToken ct = default);
 }
 

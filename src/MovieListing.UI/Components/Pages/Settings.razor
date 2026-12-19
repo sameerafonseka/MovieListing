@@ -6,6 +6,7 @@
 @inject ISettingsService AppSettings
 @inject ILibraryJobService Jobs
 @inject IOmdbClient Omdb
+@inject ITmdbClient Tmdb
 @inject IFileSystemService FileSystem
 
 <PageTitle>Settings · MovieListing</PageTitle>
@@ -239,6 +240,82 @@ else
             </div>
         </section>
 
+        <section class="settings-section" aria-labelledby="tmdb-heading">
+            <div class="settings-section__intro">
+                <h2 id="tmdb-heading">TMDB API key</h2>
+                <p>TMDB is an optional metadata source for films that OMDb cannot find. <strong>Fix match</strong> can search TMDB and save its title, plot, cast, genres, runtime and poster.</p>
+                <p>Paste either a TMDB API key (v3) or an API Read Access Token (v4). It stays encrypted for your Windows account like the OMDb key.</p>
+                <p><a class="inline-link" href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener noreferrer">Get a free TMDB key or token <Icon Name="external" Size="14" /></a></p>
+            </div>
+            <div class="settings-section__body">
+                <div class="key-status-row">
+                    <span class="status-pill @(_tmdbKeyState.HasKey ? "is-ok" : "is-off")">
+                        <span class="status-pill__dot" aria-hidden="true"></span>
+                        @(_tmdbKeyState.HasKey ? "Key saved" : "No key saved")
+                    </span>
+                    @if (_tmdbKeyState.HasKey)
+                    {
+                        <span class="key-status-row__masked">Saved key: <code>@_tmdbKeyState.MaskedKey</code></span>
+                    }
+                </div>
+
+                @if (!string.IsNullOrWhiteSpace(_tmdbMessage))
+                {
+                    <p class="inline-alert inline-alert--success" role="status"><Icon Name="check" />@_tmdbMessage</p>
+                }
+                @if (!string.IsNullOrWhiteSpace(_tmdbError))
+                {
+                    <p class="inline-alert inline-alert--error" role="alert"><Icon Name="alert" />@_tmdbError</p>
+                }
+                @if (!string.IsNullOrWhiteSpace(_tmdbTestMessage))
+                {
+                    <p class="inline-alert @(_tmdbTestSuccess ? "inline-alert--success" : "inline-alert--error")" role="status">
+                        <Icon Name="@(_tmdbTestSuccess ? "check" : "alert")" />@_tmdbTestMessage
+                    </p>
+                }
+
+                <form class="key-form" @onsubmit="SaveTmdbKeyAsync" @onsubmit:preventDefault="true">
+                    <label class="field">
+                        <span>@(_tmdbKeyState.HasKey ? "Replace key or token" : "API key or read access token")</span>
+                        <div class="input-with-icon input-with-icon--action">
+                            <Icon Name="key" Size="17" />
+                            <input type="@(_showTmdbKey ? "text" : "password")" class="input key-form__input" autocomplete="off" spellcheck="false"
+                                   placeholder="@(_tmdbKeyState.HasKey ? "Type a new key or token to replace the saved one" : "Paste your TMDB API key or read access token")"
+                                   @bind="_tmdbDraft" @bind:event="oninput" aria-label="TMDB API key or read access token" />
+                            <button type="button" class="input-action" aria-label="@(_showTmdbKey ? "Hide API key" : "Show API key")" @onclick="() => _showTmdbKey = !_showTmdbKey">
+                                <Icon Name="@(_showTmdbKey ? "eye-off" : "eye")" Size="17" />
+                            </button>
+                        </div>
+                    </label>
+
+                    <div class="key-form__actions">
+                        <button type="submit" class="btn btn--primary" disabled="@_tmdbBusy">
+                            @if (_savingTmdbKey)
+                            {
+                                <span class="spinner" aria-hidden="true"></span>
+                            }
+                            <span>Save key</span>
+                        </button>
+                        <button type="button" class="btn btn--secondary" @onclick="TestTmdbKeyAsync" disabled="@_tmdbBusy">
+                            @if (_testingTmdbKey)
+                            {
+                                <span class="spinner spinner--dark" aria-hidden="true"></span>
+                            }
+                            <span>@(_testingTmdbKey ? "Testing…" : "Test key")</span>
+                        </button>
+                        @if (_tmdbKeyState.HasKey)
+                        {
+                            <button type="button" class="btn btn--ghost key-form__remove" @onclick="() => _confirmRemoveTmdbKey = true" disabled="@_tmdbBusy">
+                                Remove key
+                            </button>
+                        }
+                    </div>
+                </form>
+
+                <p class="settings-footnote">Testing uses a single TMDB request. films.lk is also available in Fix match and needs no key.</p>
+            </div>
+        </section>
+
         <section class="settings-section" aria-labelledby="storage-heading">
             <div class="settings-section__intro">
                 <h2 id="storage-heading">What gets saved</h2>
@@ -327,6 +404,14 @@ else
                    OnConfirm="ConfirmRemoveKeyAsync" OnCancel="() => _confirmRemoveKey = false" />
 }
 
+@if (_confirmRemoveTmdbKey)
+{
+    <ConfirmDialog Title="Remove the TMDB key?"
+                   Body="Fix match will no longer search TMDB until another key or token is added. films.lk and saved metadata stay available."
+                   ConfirmLabel="@(_clearingTmdbKey ? "Removing…" : "Remove key")" Danger="true" IsBusy="_clearingTmdbKey"
+                   OnConfirm="ConfirmRemoveTmdbKeyAsync" OnCancel="() => _confirmRemoveTmdbKey = false" />
+}
+
 @code {
     private IReadOnlyList<LibrarySummary> _libraries = [];
     private Dictionary<Guid, IReadOnlyList<LibraryFolder>> _foldersByLibrary = [];
@@ -360,7 +445,20 @@ else
     private bool _testSuccess;
     private bool _confirmRemoveKey;
 
+    private TmdbKeyState _tmdbKeyState = new(false, null);
+    private string _tmdbDraft = string.Empty;
+    private bool _showTmdbKey;
+    private bool _savingTmdbKey;
+    private bool _testingTmdbKey;
+    private bool _clearingTmdbKey;
+    private string? _tmdbMessage;
+    private string? _tmdbError;
+    private string? _tmdbTestMessage;
+    private bool _tmdbTestSuccess;
+    private bool _confirmRemoveTmdbKey;
+
     private bool _keyBusy => _savingKey || _testingKey || _clearingKey;
+    private bool _tmdbBusy => _savingTmdbKey || _testingTmdbKey || _clearingTmdbKey;
 
     private IReadOnlyList<LibraryFolder> FoldersFor(Guid libraryId) =>
         _foldersByLibrary.TryGetValue(libraryId, out var folders) ? folders : [];
@@ -412,8 +510,10 @@ else
         try
         {
             var keyTask = AppSettings.GetOmdbKeyStateAsync();
+            var tmdbKeyTask = AppSettings.GetTmdbKeyStateAsync();
             await LoadLibrariesAsync();
             _keyState = await keyTask;
+            _tmdbKeyState = await tmdbKeyTask;
         }
         catch (Exception ex)
         {
@@ -704,6 +804,100 @@ else
         finally
         {
             _clearingKey = false;
+        }
+    }
+
+    private async Task SaveTmdbKeyAsync()
+    {
+        if (_tmdbBusy) return;
+        _tmdbError = null;
+        _tmdbMessage = null;
+        _tmdbTestMessage = null;
+        var key = _tmdbDraft.Trim();
+        if (key.Length == 0)
+        {
+            _tmdbError = _tmdbKeyState.HasKey ? "Type a new key or token first, or use Remove key to clear the saved one." : "Enter a TMDB API key or read access token.";
+            return;
+        }
+
+        _savingTmdbKey = true;
+        try
+        {
+            await AppSettings.SaveTmdbCredentialAsync(key);
+            _tmdbDraft = string.Empty;
+            _showTmdbKey = false;
+            _tmdbKeyState = await AppSettings.GetTmdbKeyStateAsync();
+            _tmdbMessage = "TMDB key saved and encrypted for your Windows account.";
+        }
+        catch (Exception ex)
+        {
+            _tmdbError = "The key could not be saved. " + ex.Message;
+        }
+        finally
+        {
+            _savingTmdbKey = false;
+        }
+    }
+
+    private async Task TestTmdbKeyAsync()
+    {
+        if (_tmdbBusy) return;
+        _tmdbError = null;
+        _tmdbMessage = null;
+        _tmdbTestMessage = null;
+
+        var key = _tmdbDraft.Trim();
+        if (key.Length == 0)
+        {
+            key = (await AppSettings.GetTmdbCredentialAsync()) ?? string.Empty;
+        }
+
+        if (key.Length == 0)
+        {
+            _tmdbError = "Enter a TMDB key or token before testing.";
+            return;
+        }
+
+        _testingTmdbKey = true;
+        try
+        {
+            var result = await Tmdb.TestCredentialAsync(key);
+            _tmdbTestSuccess = result.Success;
+            _tmdbTestMessage = result.Success ? "Connection works. " + result.Message : result.Message;
+        }
+        catch (Exception ex)
+        {
+            _tmdbTestSuccess = false;
+            _tmdbTestMessage = "The key could not be tested. " + ex.Message;
+        }
+        finally
+        {
+            _testingTmdbKey = false;
+        }
+    }
+
+    private async Task ConfirmRemoveTmdbKeyAsync()
+    {
+        if (_clearingTmdbKey) return;
+        _clearingTmdbKey = true;
+        _tmdbError = null;
+        _tmdbMessage = null;
+        _tmdbTestMessage = null;
+        try
+        {
+            await AppSettings.SaveTmdbCredentialAsync(null);
+            _tmdbDraft = string.Empty;
+            _tmdbKeyState = await AppSettings.GetTmdbKeyStateAsync();
+            _confirmRemoveTmdbKey = false;
+            _tmdbMessage = "The TMDB key was removed from this PC.";
+        }
+        catch (Exception ex)
+        {
+            _tmdbError = "The key could not be removed. " + ex.Message;
+        }
+        finally
+        {
+            _clearingTmdbKey = false;
         }
     }
 

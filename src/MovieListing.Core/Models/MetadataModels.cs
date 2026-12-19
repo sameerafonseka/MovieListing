@@ -1,7 +1,35 @@
 namespace MovieListing.Core.Models;
 
+using System.Text.Json.Serialization;
+
 /// <summary>One search result returned by OMDb's ?s= endpoint.</summary>
 public sealed record OmdbSearchItem(string Title, int? Year, string ImdbId, string? PosterUrl);
+
+/// <summary>One search result returned by TMDB's search/movie endpoint.</summary>
+public sealed record TmdbSearchItem(string TmdbId, string Title, string? OriginalTitle, int? Year, string? PosterUrl);
+
+/// <summary>The subset of TMDB movie details that MovieListing stores.</summary>
+public sealed record TmdbMovie
+{
+    public string TmdbId { get; init; } = string.Empty;
+    public string Title { get; init; } = string.Empty;
+    public string? OriginalTitle { get; init; }
+    public DateOnly? Released { get; init; }
+    public int? RuntimeMinutes { get; init; }
+    public string? RatedRaw { get; init; }
+    public ParentalRating ParentalRating { get; init; }
+    public IReadOnlyList<string> Genres { get; init; } = [];
+    public string? Director { get; init; }
+    public string? Writers { get; init; }
+    public string? Actors { get; init; }
+    public string? Plot { get; init; }
+    public string? Language { get; init; }
+    public string? Country { get; init; }
+    public string? PosterUrl { get; init; }
+    public string? ImdbId { get; init; }
+    public double? VoteAverage { get; init; }
+    public int? VoteCount { get; init; }
+}
 
 /// <summary>The subset of OMDb movie details that MovieListing stores.</summary>
 public sealed record OmdbMovie
@@ -47,6 +75,7 @@ public sealed class MovieMetadata
     public string? Country { get; set; }
     public string? Awards { get; set; }
     public string? ImdbId { get; set; }
+    public string? TmdbId { get; set; }
     public double? ImdbRating { get; set; }
     public int? ImdbVotes { get; set; }
     public string? PosterUrl { get; set; }
@@ -55,9 +84,28 @@ public sealed class MovieMetadata
 /// <summary>IMDb Parents Guide severities for the two categories MovieListing tracks.</summary>
 public sealed record ParentsGuideRatings(ContentSeverity SexNudity, ContentSeverity Violence);
 
-public sealed record MovieCandidate(string ImdbId, string Title, int? Year, string? PosterUrl);
+/// <summary>
+/// A selectable search result. OMDb results are keyed by IMDb ID, TMDB results by numeric TMDB ID,
+/// and films.lk results by their film page path.
+/// </summary>
+public sealed record MovieCandidate(
+    string? ImdbId,
+    string Title,
+    int? Year,
+    string? PosterUrl,
+    MetadataSource Source = MetadataSource.Omdb,
+    string SourceId = "",
+    string? OriginalTitle = null)
+{
+    [JsonIgnore]
+    public string Key => string.IsNullOrWhiteSpace(SourceId) ? ImdbId ?? string.Empty : SourceId;
+}
 
 public sealed record OmdbTestResult(bool Success, string Message);
+
+public sealed record TmdbTestResult(bool Success, string Message);
+
+public sealed record TmdbKeyState(bool HasKey, string? MaskedKey);
 
 public sealed class MetadataApplyResult
 {

@@ -1,0 +1,531 @@
+using System.Globalization;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text.Json;
+using MovieListing.Core.Models;
+using MovieListing.Core.Services;
+using MovieListing.Core.Utilities;
+
+namespace MovieListing.Infrastructure.Services;
+
+public enum TmdbErrorKind
+{
+    InvalidCredential,
+    RateLimited,
+    NotFound,
+    Network,
+    InvalidResponse
+}
+
+public sealed class TmdbException(TmdbErrorKind kind, string message, Exception? innerException = null)
+    : Exception(message, innerException)
+{
+    public TmdbErrorKind Kind { get; } = kind;
+}
+
+/// <summary>Typed HTTP client for TMDB v3. Accepts either a v3 API key or a v4 read access token.</summary>
+public sealed class TmdbClient(HttpClient http) : ITmdbClient
+{
+    private const string ImageBaseUrl = "https://image.tmdb.org/t/p/w500";
+
+    public async Task<IReadOnlyList<TmdbSearchItem>> SearchAsync(string credential, string title, int? year, CancellationToken ct = default)
+    {
+        var query = new List<KeyValuePair<string, string>>
+        {
+            new("query", title.Trim()),
+            new("include_adult", "true"),
+            new("language", "en-US"),
+            new("page", "1")
+        };
+        if (year is { } y && y > 1800)
+        {
+            query.Add(new("year", y.ToString(CultureInfo.InvariantCulture)));
+        }
+
+        using var document = await GetJsonAsync(credential, "search/movie", query, ct).ConfigureAwait(false);
+        if (!document.RootElement.TryGetProperty("results", out var results) || results.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        var items = new List<TmdbSearchItem>();
+        foreach (var item in results.EnumerateArray())
+        {
+            var id = GetId(item, "id");
+            var resultTitle = GetString(item, "title");
+            if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(resultTitle))
+            {
+                continue;
+            }
+
+            var originalTitle = GetString(item, "original_title");
+            items.Add(new TmdbSearchItem(
+                id,
+                resultTitle,
+                string.IsNullOrWhiteSpace(originalTitle) || originalTitle.Equals(resultTitle, StringComparison.OrdinalIgnoreCase)
+                    ? null
+                    : originalTitle,
+                ParseYear(GetString(item, "release_date")),
+                BuildPosterUrl(GetString(item, "poster_path"))));
+        }
+
+        return items;
+    }
+
+    public async Task<TmdbMovie> GetByTmdbIdAsync(string credential, string tmdbId, CancellationToken ct = default)
+    {
+        var id = tmdbId.Trim();
+        if (id.Length == 0 || !id.All(char.IsAsciiDigit))
+        {
+            throw new TmdbException(TmdbErrorKind.NotFound, "That isn't a valid TMDB movie ID.");
+        }
+
+        var query = new List<KeyValuePair<string, string>>
+        {
+            new("language", "en-US"),
+            new("append_to_response", "credits,external_ids,release_dates")
+        };
+
+        using var document = await GetJsonAsync(credential, $"movie/{id}", query, ct).ConfigureAwait(false);
+        var root = document.RootElement;
+        var title = GetString(root, "title");
+        var detailId = GetId(root, "id") ?? id;
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            throw new TmdbException(TmdbErrorKind.InvalidResponse, "TMDB returned an incomplete movie record.");
+        }
+
+        var (director, writers, actors) = ParseCredits(root);
+        var ratedRaw = ParseUsCertification(root);
+        var runtime = ParseInt(root, "runtime");
+
+        return new TmdbMovie
+        {
+            TmdbId = detailId,
+            Title = title,
+            OriginalTitle = CleanValue(GetString(root, "original_title")),
+            Released = ParseDate(GetString(root, "release_date")),
+            RuntimeMinutes = runtime is > 0 ? runtime : null,
+            RatedRaw = ratedRaw,
+            ParentalRating = ParentalRatings.Normalize(ratedRaw),
+            Genres = ParseNames(root, "genres"),
+            Director = CleanValue(director),
+            Writers = CleanValue(writers),
+            Actors = CleanValue(actors),
+            Plot = CleanValue(GetString(root, "overview")),
+            Language = ParseLanguages(root),
+            Country = JoinNames(root, "production_countries"),
+            PosterUrl = BuildPosterUrl(GetString(root, "poster_path")),
+            ImdbId = ParseImdbId(root),
+            VoteAverage = ParseDouble(root, "vote_average"),
+            VoteCount = ParseInt(root, "vote_count")
+        };
+    }
+
+    public async Task<TmdbTestResult> TestCredentialAsync(string credential, CancellationToken ct = default)
+    {
+        try
+        {
+            using var _ = await GetJsonAsync(
+                credential,
+                "movie/550",
+                [new KeyValuePair<string, string>("language", "en-US")],
+                ct).ConfigureAwait(false);
+            return new TmdbTestResult(true, "TMDB accepted the key.");
+        }
+        catch (TmdbException ex)
+        {
+            return new TmdbTestResult(false, ex.Message);
+        }
+    }
+
+    private async Task<JsonDocument> GetJsonAsync(
+        string credential,
+        string path,
+        IEnumerable<KeyValuePair<string, string>> query,
+        CancellationToken ct)
+    {
+        var token = credential?.Trim() ?? string.Empty;
+        if (token.Length == 0)
+        {
+            throw new TmdbException(TmdbErrorKind.InvalidCredential, "Add a TMDB API key or read access token in Settings.");
+        }
+
+        var parameters = query.ToList();
+        var useBearer = token.StartsWith("eyJ", StringComparison.Ordinal) || token.Count(c => c == '.') == 2;
+        if (!useBearer)
+        {
+            parameters.Insert(0, new KeyValuePair<string, string>("api_key", token));
+        }
+
+        var queryString = string.Join("&", parameters.Select(p =>
+            $"{Uri.EscapeDataString(p.Key)}={Uri.EscapeDataString(p.Value)}"));
+        var baseUri = http.BaseAddress ?? new Uri("https://api.themoviedb.org/3/");
+        var uri = new Uri(baseUri, path.TrimStart('/') + (queryString.Length > 0 ? "?" + queryString : string.Empty));
+
+        Exception? lastError = null;
+        for (var attempt = 1; attempt <= 3; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            HttpResponseMessage? response = null;
+            try
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                if (useBearer)
+                {
+                    request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+                }
+
+                response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                lastError = new TmdbException(TmdbErrorKind.Network, "TMDB did not respond in time. Check your connection and try again.");
+            }
+            catch (HttpRequestException ex)
+            {
+                lastError = new TmdbException(TmdbErrorKind.Network, "Could not reach TMDB. Check your connection and try again.", ex);
+            }
+
+            if (response is null)
+            {
+                if (attempt < 3)
+                {
+                    await Task.Delay(TimeSpan.FromMilliseconds(400 * attempt), ct).ConfigureAwait(false);
+                    continue;
+                }
+
+                throw lastError ?? new TmdbException(TmdbErrorKind.Network, "Could not reach TMDB.");
+            }
+
+            using (response)
+            {
+                if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+                {
+                    throw new TmdbException(TmdbErrorKind.InvalidCredential, "TMDB rejected the API key. Update it in Settings.");
+                }
+
+                if (response.StatusCode == HttpStatusCode.NotFound)
+                {
+                    throw new TmdbException(TmdbErrorKind.NotFound, "TMDB has no match for that title.");
+                }
+
+                if ((int)response.StatusCode == 429 || ((int)response.StatusCode >= 500 && (int)response.StatusCode <= 599))
+                {
+                    lastError = new TmdbException(
+                        (int)response.StatusCode == 429 ? TmdbErrorKind.RateLimited : TmdbErrorKind.Network,
+                        (int)response.StatusCode == 429
+                            ? "TMDB's request limit was reached. Try again later."
+                            : "TMDB is having trouble right now. Try again in a moment.");
+                    if (attempt < 3)
+                    {
+                        await Task.Delay(TimeSpan.FromMilliseconds(400 * attempt), ct).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    throw lastError;
+                }
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    throw new TmdbException(TmdbErrorKind.Network, $"TMDB returned HTTP {(int)response.StatusCode}.");
+                }
+
+                try
+                {
+                    await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+                    var document = await JsonDocument.ParseAsync(stream, cancellationToken: ct).ConfigureAwait(false);
+                    if (document.RootElement.ValueKind != JsonValueKind.Object)
+                    {
+                        document.Dispose();
+                        throw new TmdbException(TmdbErrorKind.InvalidResponse, "TMDB returned an unexpected response.");
+                    }
+
+                    return document;
+                }
+                catch (JsonException ex)
+                {
+                    throw new TmdbException(TmdbErrorKind.InvalidResponse, "TMDB returned a response that could not be read.", ex);
+                }
+            }
+        }
+
+        throw lastError ?? new TmdbException(TmdbErrorKind.Network, "Could not reach TMDB.");
+    }
+
+    private static (string? Director, string? Writers, string? Actors) ParseCredits(JsonElement root)
+    {
+        if (!root.TryGetProperty("credits", out var credits) || credits.ValueKind != JsonValueKind.Object)
+        {
+            return (null, null, null);
+        }
+
+        var directors = new List<string>();
+        var writers = new List<string>();
+        if (credits.TryGetProperty("crew", out var crew) && crew.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var member in crew.EnumerateArray())
+            {
+                var name = GetString(member, "name");
+                var job = GetString(member, "job");
+                if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(job))
+                {
+                    continue;
+                }
+
+                if (job.Equals("Director", StringComparison.OrdinalIgnoreCase))
+                {
+                    AddDistinct(directors, name);
+                }
+                else if (job is "Screenplay" or "Writer" or "Story" or "Teleplay" or "Screenstory")
+                {
+                    AddDistinct(writers, name);
+                }
+            }
+        }
+
+        var actors = new List<string>();
+        if (credits.TryGetProperty("cast", out var cast) && cast.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var member in cast.EnumerateArray())
+            {
+                var name = GetString(member, "name");
+                if (!string.IsNullOrWhiteSpace(name))
+                {
+                    AddDistinct(actors, name);
+                }
+
+                if (actors.Count >= 12)
+                {
+                    break;
+                }
+            }
+        }
+
+        return (JoinDistinct(directors), JoinDistinct(writers), JoinDistinct(actors));
+    }
+
+    private static string? ParseUsCertification(JsonElement root)
+    {
+        if (!root.TryGetProperty("release_dates", out var releaseDates) ||
+            !releaseDates.TryGetProperty("results", out var results) ||
+            results.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        foreach (var country in results.EnumerateArray())
+        {
+            if (GetString(country, "iso_3166_1") is not { } code ||
+                !code.Equals("US", StringComparison.OrdinalIgnoreCase) ||
+                !country.TryGetProperty("release_dates", out var entries) ||
+                entries.ValueKind != JsonValueKind.Array)
+            {
+                continue;
+            }
+
+            foreach (var entry in entries.EnumerateArray())
+            {
+                var certification = GetString(entry, "certification");
+                if (!string.IsNullOrWhiteSpace(certification))
+                {
+                    return certification.Trim();
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static IReadOnlyList<string> ParseNames(JsonElement root, string property)
+    {
+        if (!root.TryGetProperty(property, out var array) || array.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        var names = new List<string>();
+        foreach (var item in array.EnumerateArray())
+        {
+            var name = GetString(item, "name");
+            if (!string.IsNullOrWhiteSpace(name))
+            {
+                AddDistinct(names, name);
+            }
+        }
+
+        return names;
+    }
+
+    private static string? JoinNames(JsonElement root, string property)
+    {
+        var names = ParseNames(root, property);
+        return names.Count == 0 ? null : string.Join(", ", names);
+    }
+
+    private static string? ParseLanguages(JsonElement root)
+    {
+        if (root.TryGetProperty("spoken_languages", out var languages) && languages.ValueKind == JsonValueKind.Array)
+        {
+            var names = new List<string>();
+            foreach (var language in languages.EnumerateArray())
+            {
+                var name = GetString(language, "english_name") ?? GetString(language, "name");
+                if (!string.IsNullOrWhiteSpace(name))
+                {
+                    AddDistinct(names, name);
+                }
+            }
+
+            if (names.Count > 0)
+            {
+                return string.Join(", ", names);
+            }
+        }
+
+        var code = GetString(root, "original_language");
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            return null;
+        }
+
+        return code.ToLowerInvariant() switch
+        {
+            "si" => "Sinhala",
+            "en" => "English",
+            "ta" => "Tamil",
+            "hi" => "Hindi",
+            "te" => "Telugu",
+            "ml" => "Malayalam",
+            "bn" => "Bengali",
+            "ur" => "Urdu",
+            "fr" => "French",
+            "es" => "Spanish",
+            "de" => "German",
+            "it" => "Italian",
+            "ja" => "Japanese",
+            "ko" => "Korean",
+            "zh" => "Chinese",
+            "ru" => "Russian",
+            _ => code
+        };
+    }
+
+    private static string? ParseImdbId(JsonElement root)
+    {
+        if (!root.TryGetProperty("external_ids", out var externalIds) || externalIds.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        var imdbId = GetString(externalIds, "imdb_id");
+        return ImdbReference.IsValidImdbId(imdbId) ? imdbId : null;
+    }
+
+    private static string? BuildPosterUrl(string? posterPath)
+    {
+        if (string.IsNullOrWhiteSpace(posterPath))
+        {
+            return null;
+        }
+
+        var path = posterPath.Trim();
+        if (Uri.TryCreate(path, UriKind.Absolute, out var absolute) &&
+            (absolute.Scheme == Uri.UriSchemeHttp || absolute.Scheme == Uri.UriSchemeHttps))
+        {
+            return absolute.AbsoluteUri;
+        }
+
+        return ImageBaseUrl + (path.StartsWith('/') ? path : "/" + path);
+    }
+
+    private static string? GetId(JsonElement element, string name)
+    {
+        if (!element.TryGetProperty(name, out var value))
+        {
+            return null;
+        }
+
+        return value.ValueKind switch
+        {
+            JsonValueKind.Number => value.GetRawText(),
+            JsonValueKind.String when !string.IsNullOrWhiteSpace(value.GetString()) => value.GetString()!.Trim(),
+            _ => null
+        };
+    }
+
+    private static string? GetString(JsonElement element, string name)
+    {
+        if (!element.TryGetProperty(name, out var value))
+        {
+            return null;
+        }
+
+        var text = value.ValueKind switch
+        {
+            JsonValueKind.String => value.GetString(),
+            JsonValueKind.Number => value.GetRawText(),
+            _ => null
+        };
+
+        return string.IsNullOrWhiteSpace(text) || text.Equals("N/A", StringComparison.OrdinalIgnoreCase) ? null : text.Trim();
+    }
+
+    private static string? CleanValue(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static void AddDistinct(List<string> values, string value)
+    {
+        if (!values.Contains(value, StringComparer.OrdinalIgnoreCase))
+        {
+            values.Add(value);
+        }
+    }
+
+    private static string? JoinDistinct(List<string> values) => values.Count == 0 ? null : string.Join(", ", values);
+
+    private static DateOnly? ParseDate(string? value) =>
+        DateOnly.TryParseExact(value?.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
+            ? date
+            : null;
+
+    private static int? ParseYear(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length < 4 || !int.TryParse(value.AsSpan(0, 4), out var year))
+        {
+            return null;
+        }
+
+        return year is >= 1870 and <= 2200 ? year : null;
+    }
+
+    private static int? ParseInt(JsonElement element, string name)
+    {
+        if (!element.TryGetProperty(name, out var value))
+        {
+            return null;
+        }
+
+        return value.ValueKind switch
+        {
+            JsonValueKind.Number when value.TryGetInt32(out var number) => number,
+            JsonValueKind.String when int.TryParse(value.GetString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var number) => number,
+            _ => null
+        };
+    }
+
+    private static double? ParseDouble(JsonElement element, string name)
+    {
+        if (!element.TryGetProperty(name, out var value))
+        {
+            return null;
+        }
+
+        return value.ValueKind switch
+        {
+            JsonValueKind.Number when value.TryGetDouble(out var number) && number > 0 => number,
+            JsonValueKind.String when double.TryParse(value.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var number) && number > 0 => number,
+            _ => null
+        };
+    }
+}

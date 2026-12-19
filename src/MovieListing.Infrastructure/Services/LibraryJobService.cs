@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using MovieListing.Core.Models;
 using MovieListing.Core.Services;
+using MovieListing.Core.Utilities;
 using MovieListing.Infrastructure.Persistence;
 
 namespace MovieListing.Infrastructure.Services;
@@ -121,12 +122,15 @@ public sealed class LibraryJobService(
 
                 var work = await query
                     .OrderBy(m => m.Title)
-                    .Select(m => new { m.Id, m.Title })
+                    .Select(m => new { m.Id, m.Title, m.Source, m.SourceId })
                     .ToListAsync(ct)
                     .ConfigureAwait(false);
 
                 var apiKey = await settings.GetOmdbApiKeyAsync(ct).ConfigureAwait(false);
-                if (work.Count > 0 && string.IsNullOrWhiteSpace(apiKey))
+                var needsOmdb = work.Any(item =>
+                    MetadataSources.FromStoredName(item.Source) == MetadataSource.Omdb ||
+                    string.IsNullOrWhiteSpace(item.SourceId));
+                if (work.Count > 0 && needsOmdb && string.IsNullOrWhiteSpace(apiKey))
                 {
                     scan = scan with { MetadataFetchRequested = true, MetadataSkippedNoKey = true };
                 }
@@ -139,7 +143,7 @@ public sealed class LibraryJobService(
                     Update(s => s with
                     {
                         Phase = JobPhase.Fetching,
-                        Message = "Fetching details from OMDb...",
+                        Message = "Fetching details...",
                         CurrentTitle = work[0].Title,
                         Completed = 0,
                         Total = work.Count,

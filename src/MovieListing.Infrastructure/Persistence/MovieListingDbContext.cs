@@ -47,6 +47,7 @@ public sealed class MovieListingDbContext(DbContextOptions<MovieListingDbContext
             entity.Property(m => m.RatedRaw).HasMaxLength(64);
             entity.Property(m => m.PosterFileName).HasMaxLength(256);
             entity.Property(m => m.Source).HasMaxLength(128);
+            entity.Property(m => m.SourceId).HasMaxLength(512);
             entity.Property(m => m.ErrorMessage).HasMaxLength(1024);
             entity.Property(m => m.NoticeMessage).HasMaxLength(1024);
             entity.HasIndex(m => new { m.LibraryFolderId, m.FolderPath }).IsUnique();

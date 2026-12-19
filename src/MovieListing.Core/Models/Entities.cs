@@ -58,6 +58,7 @@ public sealed class Movie
     public string? ErrorMessage { get; set; }
     public string? NoticeMessage { get; set; }
     public string? Source { get; set; }
+    public string? SourceId { get; set; }
     public string? CandidatesJson { get; set; }
     public bool NfoKeptExternal { get; set; }
     public bool PosterKeptExternal { get; set; }

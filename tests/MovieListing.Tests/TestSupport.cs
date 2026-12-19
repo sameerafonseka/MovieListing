@@ -44,6 +44,7 @@ internal sealed class TestApp : IAsyncDisposable
         string appDataDirectory,
         string libraryDirectory,
         FakeOmdbClient omdb,
+        FakeTmdbClient tmdb,
         FakeFilmsLkPosterFinder filmsLk,
         FakeImdbParentsGuideClient parentsGuide)
     {
@@ -51,6 +52,7 @@ internal sealed class TestApp : IAsyncDisposable
         AppDataDirectory = appDataDirectory;
         LibraryDirectory = libraryDirectory;
         Omdb = omdb;
+        Tmdb = tmdb;
         FilmsLk = filmsLk;
         ParentsGuide = parentsGuide;
     }
@@ -59,6 +61,7 @@ internal sealed class TestApp : IAsyncDisposable
     public string AppDataDirectory { get; }
     public string LibraryDirectory { get; }
     public FakeOmdbClient Omdb { get; }
+    public FakeTmdbClient Tmdb { get; }
     public FakeFilmsLkPosterFinder FilmsLk { get; }
     public FakeImdbParentsGuideClient ParentsGuide { get; }
 
@@ -81,8 +84,11 @@ internal sealed class TestApp : IAsyncDisposable
         });
         // Replace the network clients with deterministic test doubles registered after the real ones.
         services.AddSingleton<IOmdbClient>(fakeOmdb);
+        var fakeTmdb = new FakeTmdbClient();
+        services.AddSingleton<ITmdbClient>(fakeTmdb);
         var fakeFilmsLk = new FakeFilmsLkPosterFinder();
         services.AddSingleton<IFilmsLkPosterFinder>(fakeFilmsLk);
+        services.AddSingleton<IFilmsLkClient>(fakeFilmsLk);
         var fakeParentsGuide = new FakeImdbParentsGuideClient();
         services.AddSingleton<IImdbParentsGuideClient>(fakeParentsGuide);
         services.AddSingleton(new PosterDownloader(new HttpClient(new StubPosterHandler())));
@@ -96,7 +102,7 @@ internal sealed class TestApp : IAsyncDisposable
             await settings.SaveOmdbApiKeyAsync("test-key");
         }
 
-        return new TestApp(provider, appData, library, fakeOmdb, fakeFilmsLk, fakeParentsGuide);
+        return new TestApp(provider, appData, library, fakeOmdb, fakeTmdb, fakeFilmsLk, fakeParentsGuide);
     }
 
     public static string CreateMovieFolder(string library, string folderName, string videoFileName, string? existingNfo = null, byte[]? existingPoster = null)
@@ -251,10 +257,47 @@ internal sealed class FakeOmdbClient : IOmdbClient
         Task.FromResult(new OmdbTestResult(true, "OMDb accepted the key."));
 }
 
-internal sealed class FakeFilmsLkPosterFinder : IFilmsLkPosterFinder
+internal sealed class FakeTmdbClient : ITmdbClient
+{
+    public Dictionary<string, List<TmdbSearchItem>> SearchResults { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, TmdbMovie> Details { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public int SearchCalls { get; private set; }
+    public int DetailCalls { get; private set; }
+
+    public Task<IReadOnlyList<TmdbSearchItem>> SearchAsync(string credential, string title, int? year, CancellationToken ct = default)
+    {
+        SearchCalls++;
+        if (SearchResults.TryGetValue(title.Trim(), out var items))
+        {
+            return Task.FromResult<IReadOnlyList<TmdbSearchItem>>(items);
+        }
+
+        throw new TmdbException(TmdbErrorKind.NotFound, "TMDB has no match for that title.");
+    }
+
+    public Task<TmdbMovie> GetByTmdbIdAsync(string credential, string tmdbId, CancellationToken ct = default)
+    {
+        DetailCalls++;
+        if (Details.TryGetValue(tmdbId, out var movie))
+        {
+            return Task.FromResult(movie);
+        }
+
+        throw new TmdbException(TmdbErrorKind.NotFound, "TMDB has no match for that title.");
+    }
+
+    public Task<TmdbTestResult> TestCredentialAsync(string credential, CancellationToken ct = default) =>
+        Task.FromResult(new TmdbTestResult(true, "TMDB accepted the key."));
+}
+
+internal sealed class FakeFilmsLkPosterFinder : IFilmsLkPosterFinder, IFilmsLkClient
 {
     public Dictionary<string, string> PosterUrls { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<string> Queries { get; } = [];
+    public Dictionary<string, List<FilmsLkSearchResult>> SearchResults { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, FilmsLkMovie> Movies { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public int SearchCalls { get; private set; }
+    public int MovieDetailCalls { get; private set; }
 
     public Task<string?> FindPosterUrlAsync(string title, string? sinhalaTitle, int? year, CancellationToken ct = default)
     {
@@ -270,6 +313,19 @@ internal sealed class FakeFilmsLkPosterFinder : IFilmsLkPosterFinder
         }
 
         return Task.FromResult<string?>(null);
+    }
+
+    public Task<IReadOnlyList<FilmsLkSearchResult>> SearchAsync(string query, CancellationToken ct = default)
+    {
+        SearchCalls++;
+        return Task.FromResult<IReadOnlyList<FilmsLkSearchResult>>(
+            SearchResults.TryGetValue(query.Trim(), out var results) ? results : []);
+    }
+
+    public Task<FilmsLkMovie?> GetMovieAsync(string pagePath, CancellationToken ct = default)
+    {
+        MovieDetailCalls++;
+        return Task.FromResult(Movies.TryGetValue(pagePath, out var movie) ? movie : null);
     }
 }
 

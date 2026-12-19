@@ -11,7 +11,14 @@ public interface IFilmsLkPosterFinder
     Task<string?> FindPosterUrlAsync(string title, string? sinhalaTitle, int? year, CancellationToken ct = default);
 }
 
-public sealed class FilmsLkPosterFinder(HttpClient http) : IFilmsLkPosterFinder
+/// <summary>Searches films.lk film pages and reads their metadata for manual matches.</summary>
+public interface IFilmsLkClient
+{
+    Task<IReadOnlyList<FilmsLkSearchResult>> SearchAsync(string query, CancellationToken ct = default);
+    Task<FilmsLkMovie?> GetMovieAsync(string pagePath, CancellationToken ct = default);
+}
+
+public sealed class FilmsLkPosterFinder(HttpClient http) : IFilmsLkPosterFinder, IFilmsLkClient
 {
     private const int MaxHtmlBytes = 4 * 1024 * 1024;
 
@@ -48,12 +55,41 @@ public sealed class FilmsLkPosterFinder(HttpClient http) : IFilmsLkPosterFinder
         return null;
     }
 
-    private async Task<string?> SearchHtmlAsync(string query, CancellationToken ct)
+    public async Task<IReadOnlyList<FilmsLkSearchResult>> SearchAsync(string query, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            return [];
+        }
+
+        var html = await SearchHtmlAsync(query.Trim(), ct).ConfigureAwait(false);
+        return html is null ? [] : FilmsLkSearchParser.Parse(html, http.BaseAddress);
+    }
+
+    public async Task<FilmsLkMovie?> GetMovieAsync(string pagePath, CancellationToken ct = default)
+    {
+        if (!FilmsLkLinks.TryResolvePageUri(http.BaseAddress, pagePath, out var uri))
+        {
+            return null;
+        }
+
+        var html = await GetHtmlAsync(uri, ct).ConfigureAwait(false);
+        return html is null ? null : FilmsLkMoviePageParser.Parse(html, http.BaseAddress, pagePath);
+    }
+
+    private Task<string?> SearchHtmlAsync(string query, CancellationToken ct)
+    {
+        var baseUri = http.BaseAddress ?? new Uri("https://www.films.lk/");
+        var uri = new Uri(baseUri, $"search.php?q={Uri.EscapeDataString(query)}");
+        return GetHtmlAsync(uri, ct);
+    }
+
+    private async Task<string?> GetHtmlAsync(Uri uri, CancellationToken ct)
     {
         try
         {
             using var response = await http
-                .GetAsync($"search.php?q={Uri.EscapeDataString(query)}", HttpCompletionOption.ResponseHeadersRead, ct)
+                .GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, ct)
                 .ConfigureAwait(false);
 
             if (!response.IsSuccessStatusCode)
@@ -91,6 +127,68 @@ public sealed record FilmsLkSearchResult(
     int? Year,
     string? PosterUrl,
     string? PagePath);
+
+public sealed record FilmsLkMovie(
+    string Title,
+    string? SinhalaTitle,
+    int? Year,
+    DateOnly? Released,
+    int? RuntimeMinutes,
+    string? PosterUrl,
+    IReadOnlyList<string> Genres,
+    string? Plot,
+    string? Director,
+    string? Writers,
+    string? Actors,
+    string? Language,
+    string? Country,
+    string? PagePath);
+
+internal static partial class FilmsLkLinks
+{
+    public static bool TryResolvePageUri(Uri? baseAddress, string? pagePath, out Uri uri)
+    {
+        uri = null!;
+        if (string.IsNullOrWhiteSpace(pagePath))
+        {
+            return false;
+        }
+
+        var root = baseAddress ?? new Uri("https://www.films.lk/");
+        if (!Uri.TryCreate(root, pagePath.Trim(), out var resolved))
+        {
+            return false;
+        }
+
+        if (resolved.Scheme != Uri.UriSchemeHttp && resolved.Scheme != Uri.UriSchemeHttps)
+        {
+            return false;
+        }
+
+        if (!resolved.Host.Equals(root.Host, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        uri = resolved;
+        return true;
+    }
+
+    public static string? NormalizePagePath(Uri? baseAddress, string? pagePath, bool requireFilmPage = false)
+    {
+        if (!TryResolvePageUri(baseAddress, pagePath, out var uri))
+        {
+            return null;
+        }
+
+        if (requireFilmPage && !uri.AbsolutePath.EndsWith(".html", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        return uri.PathAndQuery;
+    }
+}
 
 public static partial class FilmsLkSearchParser
 {
@@ -131,7 +229,7 @@ public static partial class FilmsLkSearchParser
                 sinhalaTitle.Length > 0 ? sinhalaTitle : null,
                 year,
                 posterUrl,
-                href));
+                FilmsLkLinks.NormalizePagePath(root, href, requireFilmPage: true)));
         }
 
         return results;
@@ -220,22 +318,28 @@ public static partial class FilmsLkSearchParser
         }
     }
 
-    private static string CleanText(Match match)
+    internal static string CleanText(Match match)
     {
         if (!match.Success)
         {
             return string.Empty;
         }
 
-        var withoutTags = TagRegex().Replace(match.Groups[1].Value, " ");
+        return CleanHtmlText(match.Groups[1].Value);
+    }
+
+    internal static string CleanHtmlText(string value)
+    {
+        var withBreaks = BreakRegex().Replace(value, " ");
+        var withoutTags = TagRegex().Replace(withBreaks, string.Empty);
         var decoded = WebUtility.HtmlDecode(withoutTags);
         return WhitespaceRegex().Replace(decoded, " ").Trim();
     }
 
-    private static string AttributeValue(Match match) =>
+    internal static string AttributeValue(Match match) =>
         match.Success ? WebUtility.HtmlDecode(match.Groups[1].Value).Trim() : string.Empty;
 
-    private static string? ResolvePosterUrl(Uri baseUri, string? image)
+    internal static string? ResolvePosterUrl(Uri baseUri, string? image)
     {
         if (string.IsNullOrWhiteSpace(image) || !Uri.TryCreate(baseUri, image, out var uri))
         {
@@ -286,8 +390,304 @@ public static partial class FilmsLkSearchParser
     [GeneratedRegex(@"\b(19|20)\d{2}\b")]
     private static partial Regex YearRegex();
 
+    [GeneratedRegex(@"<br\s*/?>", RegexOptions.IgnoreCase)]
+    private static partial Regex BreakRegex();
+
     [GeneratedRegex(@"<[^>]+>")]
     private static partial Regex TagRegex();
+
+    [GeneratedRegex(@"\s+")]
+    private static partial Regex WhitespaceRegex();
+}
+
+/// <summary>Reads the metadata shown on a films.lk film page.</summary>
+public static partial class FilmsLkMoviePageParser
+{
+    public static FilmsLkMovie? Parse(string html, Uri? baseUri = null, string? requestedPagePath = null)
+    {
+        if (string.IsNullOrWhiteSpace(html))
+        {
+            return null;
+        }
+
+        var root = baseUri ?? new Uri("https://www.films.lk/");
+        var title = FilmsLkSearchParser.CleanText(HeroTitleRegex().Match(html));
+        if (title.Length == 0)
+        {
+            return null;
+        }
+
+        var sinhalaTitle = FilmsLkSearchParser.CleanText(HeroSinhalaRegex().Match(html));
+        var posterUrl = FilmsLkSearchParser.ResolvePosterUrl(
+            root,
+            FilmsLkSearchParser.AttributeValue(HeroPosterRegex().Match(html)));
+
+        var rows = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (Match row in SummaryRowRegex().Matches(html))
+        {
+            var label = FilmsLkSearchParser.CleanHtmlText(row.Groups["label"].Value);
+            var value = FilmsLkSearchParser.CleanHtmlText(row.Groups["value"].Value);
+            if (label.Length > 0 && value.Length > 0 && !rows.ContainsKey(label))
+            {
+                rows[label] = value;
+            }
+        }
+
+        var released = ParseDate(rows.GetValueOrDefault("Released Date"))
+            ?? ParseDate(ReleaseDateRegex().Match(html) is { Success: true } dateMatch
+                ? FilmsLkSearchParser.CleanHtmlText(dateMatch.Groups[1].Value)
+                : null);
+        int? year = released?.Year;
+        if (year is null)
+        {
+            var meta = HeroMetaRegex().Match(html);
+            if (meta.Success)
+            {
+                var yearMatch = YearRegex().Match(FilmsLkSearchParser.CleanHtmlText(meta.Groups[1].Value));
+                if (yearMatch.Success && int.TryParse(yearMatch.Value, out var parsedYear))
+                {
+                    year = parsedYear;
+                }
+            }
+        }
+
+        var genres = new List<string>();
+        if (rows.GetValueOrDefault("Category") is { } category)
+        {
+            foreach (var part in category.Split([',', '/', '|'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                AddDistinct(genres, part);
+            }
+        }
+
+        var directors = new List<string>();
+        var writers = new List<string>();
+        var actors = new List<string>();
+
+        foreach (Match item in HeadlineRoleRegex().Matches(html))
+        {
+            var role = NormalizeRole(item.Groups["role"].Value);
+            var name = FilmsLkSearchParser.CleanHtmlText(item.Groups["name"].Value);
+            if (name.Length == 0)
+            {
+                continue;
+            }
+
+            ClassifyHeadlineRole(role, name, directors, writers, actors);
+        }
+
+        foreach (Match cast in CastNameRegex().Matches(html))
+        {
+            var name = FilmsLkSearchParser.CleanText(cast);
+            if (name.Length > 0)
+            {
+                AddDistinct(actors, name);
+            }
+        }
+
+        foreach (Match crew in CrewRowRegex().Matches(html))
+        {
+            var role = NormalizeRole(FilmsLkSearchParser.CleanHtmlText(crew.Groups["role"].Value));
+            var name = FilmsLkSearchParser.CleanHtmlText(crew.Groups["name"].Value);
+            if (name.Length == 0)
+            {
+                continue;
+            }
+
+            if (role == "director")
+            {
+                AddDistinct(directors, name);
+            }
+            else if (WriterRoles.Contains(role))
+            {
+                AddDistinct(writers, name);
+            }
+        }
+
+        var plotParts = new List<string>();
+        foreach (Match description in DescriptionRegex().Matches(html))
+        {
+            var text = FilmsLkSearchParser.CleanText(description);
+            if (text.Length > 0)
+            {
+                plotParts.Add(text);
+            }
+        }
+
+        var language = rows.GetValueOrDefault("Movie Group");
+        if (string.IsNullOrWhiteSpace(language) && sinhalaTitle.Length > 0)
+        {
+            language = "Sinhala";
+        }
+
+        var country = rows.GetValueOrDefault("Country");
+        if (string.IsNullOrWhiteSpace(country) &&
+            (string.Equals(language, "Sinhala", StringComparison.OrdinalIgnoreCase) || sinhalaTitle.Length > 0))
+        {
+            country = "Sri Lanka";
+        }
+
+        int? runtime = ParseRuntime(rows.GetValueOrDefault("Runtime") ?? rows.GetValueOrDefault("Duration"));
+        var pagePath = FilmsLkLinks.NormalizePagePath(root, requestedPagePath, requireFilmPage: false)
+            ?? ExtractCanonicalPath(html, root);
+
+        return new FilmsLkMovie(
+            title,
+            sinhalaTitle.Length > 0 ? sinhalaTitle : null,
+            year,
+            released,
+            runtime,
+            posterUrl,
+            genres,
+            plotParts.Count > 0 ? string.Join(" ", plotParts) : null,
+            directors.Count > 0 ? string.Join(", ", directors) : null,
+            writers.Count > 0 ? string.Join(", ", writers) : null,
+            actors.Count > 0 ? string.Join(", ", actors.Take(20)) : null,
+            string.IsNullOrWhiteSpace(language) ? null : language,
+            string.IsNullOrWhiteSpace(country) ? null : country,
+            pagePath);
+    }
+
+    private static readonly HashSet<string> WriterRoles = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "screenplay", "writer", "story", "script", "screenstory", "teleplay"
+    };
+
+    private static void ClassifyHeadlineRole(
+        string role,
+        string name,
+        List<string> directors,
+        List<string> writers,
+        List<string> actors)
+    {
+        if (role == "director")
+        {
+            AddDistinct(directors, name);
+        }
+        else if (WriterRoles.Contains(role))
+        {
+            AddDistinct(writers, name);
+        }
+        else if (role.Contains("actor", StringComparison.OrdinalIgnoreCase) ||
+                 role.Contains("actress", StringComparison.OrdinalIgnoreCase) ||
+                 role is "cast" or "main cast")
+        {
+            AddDistinct(actors, name);
+        }
+    }
+
+    private static string NormalizeRole(string role)
+    {
+        var normalized = role.Trim().TrimEnd(':').Trim().ToLowerInvariant();
+        return WhitespaceRegex().Replace(normalized, " ");
+    }
+
+    private static void AddDistinct(List<string> values, string value)
+    {
+        if (!values.Contains(value, StringComparer.OrdinalIgnoreCase))
+        {
+            values.Add(value);
+        }
+    }
+
+    private static DateOnly? ParseDate(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        string[] formats = ["dd MMM yyyy", "d MMM yyyy", "yyyy-MM-dd", "dd MMMM yyyy", "d MMMM yyyy", "yyyy"];
+        return DateOnly.TryParseExact(value.Trim(), formats, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
+            ? date
+            : null;
+    }
+
+    private static int? ParseRuntime(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        var hours = 0;
+        var hourMatch = HourRegex().Match(value);
+        if (hourMatch.Success && int.TryParse(hourMatch.Groups[1].Value, out var parsedHours))
+        {
+            hours = parsedHours;
+        }
+
+        var minutes = 0;
+        var minuteMatch = MinuteRegex().Match(value);
+        if (minuteMatch.Success && int.TryParse(minuteMatch.Groups[1].Value, out var parsedMinutes))
+        {
+            minutes = parsedMinutes;
+        }
+        else if (hours == 0 && int.TryParse(value.Trim(), out var totalMinutes))
+        {
+            minutes = totalMinutes;
+        }
+
+        var total = hours * 60 + minutes;
+        return total > 0 ? total : null;
+    }
+
+    private static string? ExtractCanonicalPath(string html, Uri baseUri)
+    {
+        var canonical = CanonicalLinkRegex().Match(html);
+        if (canonical.Success)
+        {
+            var path = FilmsLkLinks.NormalizePagePath(baseUri, FilmsLkSearchParser.AttributeValue(canonical));
+            if (path is not null)
+            {
+                return path;
+            }
+        }
+
+        return null;
+    }
+
+    [GeneratedRegex(@"<h1[^>]*class=""[^""]*film-hero__title[^""]*""[^>]*>(.*?)</h1>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex HeroTitleRegex();
+
+    [GeneratedRegex(@"<p[^>]*class=""[^""]*film-hero__sinhala[^""]*""[^>]*>(.*?)</p>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex HeroSinhalaRegex();
+
+    [GeneratedRegex(@"<div[^>]*class=""[^""]*film-hero__poster[^""]*""[^>]*>\s*<img[^>]*\bsrc=""([^""]+)""", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex HeroPosterRegex();
+
+    [GeneratedRegex(@"<div[^>]*class=""[^""]*summary-grid__row[^""]*""[^>]*>\s*<span[^>]*>(?<label>.*?)</span>\s*<strong[^>]*>(?<value>.*?)</strong>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex SummaryRowRegex();
+
+    [GeneratedRegex(@"Released:\s*<strong>(.*?)</strong>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex ReleaseDateRegex();
+
+    [GeneratedRegex(@"film-hero__meta[^>]*>(.*?)</p>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex HeroMetaRegex();
+
+    [GeneratedRegex(@"<span[^>]*class=""[^""]*summary-headline__role[^""]*""[^>]*>(?<role>.*?)</span>\s*(?<name><a[^>]*>.*?</a>|[^<]+)", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex HeadlineRoleRegex();
+
+    [GeneratedRegex(@"<div[^>]*class=""[^""]*people-card__name[^""]*""[^>]*>(.*?)</div>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex CastNameRegex();
+
+    [GeneratedRegex(@"<span[^>]*class=""[^""]*crew-row__role[^""]*""[^>]*>(?<role>.*?)</span>\s*<span[^>]*class=""[^""]*crew-row__name[^""]*""[^>]*>(?<name>.*?)</span>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex CrewRowRegex();
+
+    [GeneratedRegex(@"<p[^>]*class=""[^""]*film-description[^""]*""[^>]*>(.*?)</p>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
+    private static partial Regex DescriptionRegex();
+
+    [GeneratedRegex(@"<link[^>]*rel=""canonical""[^>]*href=""([^""]+)""", RegexOptions.IgnoreCase)]
+    private static partial Regex CanonicalLinkRegex();
+
+    [GeneratedRegex(@"(\d+)\s*(?:h|hr|hrs|hour|hours)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex HourRegex();
+
+    [GeneratedRegex(@"(\d+)\s*(?:m|min|mins|minute|minutes)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex MinuteRegex();
+
+    [GeneratedRegex(@"\b(19|20)\d{2}\b")]
+    private static partial Regex YearRegex();
 
     [GeneratedRegex(@"\s+")]
     private static partial Regex WhitespaceRegex();

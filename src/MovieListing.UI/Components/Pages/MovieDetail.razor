@@ -109,6 +109,14 @@ else
                         <Icon Name="external" Size="14" />
                     </a>
                 }
+                @if (GetSourceLink(movie) is { } sourceLink)
+                {
+                    <a class="detail-fact detail-fact--link" href="@sourceLink.Url"
+                       target="_blank" rel="noopener noreferrer" title="Open this film on @sourceLink.Label in a new tab">
+                        <span>View on @sourceLink.Label</span>
+                        <Icon Name="external" Size="14" />
+                    </a>
+                }
             </div>
 
             @if (!string.IsNullOrWhiteSpace(movie.Plot))
@@ -124,7 +132,7 @@ else
                 @if (movie.NfoKeptExternal)
                 {
                     <button type="button" class="btn btn--secondary" @onclick="() => _replaceOpen = true" disabled="@busy">
-                        <Icon Name="refresh" Size="17" /> Replace with OMDb…
+                        <Icon Name="refresh" Size="17" /> Replace existing metadata…
                     </button>
                 }
                 else
@@ -161,7 +169,7 @@ else
                         </div>
                     </header>
                     <ul class="state-panel__notes">
-                        <li><strong>Back up &amp; fetch:</strong> move the existing file into <code>.movievault\backups</code>, then save fresh OMDb details and poster. Nothing is deleted.</li>
+                        <li><strong>Back up &amp; fetch:</strong> move the existing file into <code>.movievault\backups</code>, then save fresh details and poster. Nothing is deleted.</li>
                         <li><strong>Use existing files:</strong> leave the file in place, import what it contains and keep it as the source for this film.</li>
                     </ul>
                     <div class="state-panel__actions">
@@ -174,7 +182,7 @@ else
                             {
                                 <Icon Name="refresh" Size="17" />
                             }
-                            <span>@(_conflictBusy && _pendingConflictAction == ConflictAction.BackupAndReplace ? "Backing up & fetching…" : "Back up & fetch from OMDb")</span>
+                            <span>@(_conflictBusy && _pendingConflictAction == ConflictAction.BackupAndReplace ? "Backing up & fetching…" : "Back up & fetch details")</span>
                         </button>
                         <button type="button" class="btn btn--secondary" @onclick="() => ResolveConflictAsync(ConflictAction.UseExisting)" disabled="@busy">
                             @if (_conflictBusy && _pendingConflictAction == ConflictAction.UseExisting)
@@ -202,7 +210,7 @@ else
                         <div class="candidate-list">
                             @foreach (var candidate in candidates)
                             {
-                                var candidateImdbUrl = ImdbReference.GetTitleUrl(candidate.ImdbId);
+                                var candidateImdbUrl = ImdbReference.GetTitleUrl(candidate.ImdbId ?? string.Empty);
                                 <article class="candidate-card">
                                     <div class="candidate-card__poster">
                                         <PosterImage Src="@candidate.PosterUrl" Title="@candidate.Title" Note="" />
@@ -212,7 +220,7 @@ else
                                         <p>
                                             <span>@(candidate.Year?.ToString() ?? "Year unknown")</span>
                                             <span class="meta-sep" aria-hidden="true"></span>
-                                            <span class="mono-id">@candidate.ImdbId</span>
+                                            <span class="mono-id">@candidate.Key</span>
                                         </p>
                                         <a class="imdb-link imdb-link--compact" href="@candidateImdbUrl" target="_blank" rel="noopener noreferrer"
                                            title="Open this film on IMDb in a new tab" aria-label="Open @candidate.Title on IMDb in a new tab">
@@ -221,7 +229,7 @@ else
                                         </a>
                                     </div>
                                     <button type="button" class="btn btn--secondary btn--compact" disabled="@busy" @onclick="() => ApplyCandidateAsync(candidate)">
-                                        @if (_applyingImdbId == candidate.ImdbId)
+                                        @if (_applyingImdbId == candidate.Key)
                                         {
                                             <span class="spinner spinner--dark" aria-hidden="true"></span>
                                             <span>Saving…</span>
@@ -371,7 +379,7 @@ else
     @if (_replaceOpen)
     {
         <ConfirmDialog Title="Replace the existing metadata?"
-                       Body="MovieListing will move the current movie.nfo (and any existing poster.jpg) into .movievault\backups, then fetch fresh details and a poster from OMDb."
+                       Body="MovieListing will move the current movie.nfo (and any existing poster.jpg) into .movievault\backups, then fetch fresh details and a poster."
                        ConfirmLabel="@(_replaceBusy ? "Replacing…" : "Back up & replace")"
                        IsBusy="_replaceBusy" OnConfirm="ReplaceKeptMetadataAsync" OnCancel="() => _replaceOpen = false" />
     }
@@ -550,12 +558,12 @@ else
     private async Task ApplyCandidateAsync(MovieCandidate candidate)
     {
         if (IsBusy) return;
-        _applyingImdbId = candidate.ImdbId;
+        _applyingImdbId = candidate.Key;
         _message = null;
         _error = null;
         try
         {
-            var result = await Metadata.FetchAsync(Id, force: true, candidate.ImdbId);
+            var result = await Metadata.FetchAsync(Id, force: true, candidate.Source, candidate.Key);
             CaptureResult(result);
         }
         catch (Exception ex)
@@ -611,6 +619,18 @@ else
             ? "This folder already has metadata files."
             : movie.ErrorMessage;
         return $"{existing} MovieListing left them untouched. Choose how to proceed.";
+    }
+
+    private static (string Label, string Url)? GetSourceLink(Movie movie)
+    {
+        var source = MetadataSources.FromStoredName(movie.Source);
+        if (source == MetadataSource.Omdb || string.IsNullOrWhiteSpace(movie.SourceId))
+        {
+            return null;
+        }
+
+        var url = MetadataSources.GetSourceUrl(source, movie.SourceId, movie.ImdbId);
+        return (MetadataSources.Name(source), url);
     }
 
     private static bool HasPeople(Movie movie) =>

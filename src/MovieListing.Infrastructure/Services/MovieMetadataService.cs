@@ -12,30 +12,43 @@ namespace MovieListing.Infrastructure.Services;
 public sealed class MovieMetadataService(
     IDbContextFactory<MovieListingDbContext> dbFactory,
     IOmdbClient omdb,
+    ITmdbClient tmdb,
     PosterDownloader posterDownloader,
     IFilmsLkPosterFinder filmsLkPosterFinder,
+    IFilmsLkClient filmsLkClient,
     IImdbParentsGuideClient parentsGuideClient,
     IMovieFileStore fileStore,
     ISettingsService settings,
     ILogger<MovieMetadataService> logger) : IMovieMetadataService
 {
-    private const string ProviderName = "OMDb";
-    private const string ExistingNfoSource = "Existing NFO";
+    private const string ProviderName = MetadataSources.OmdbName;
+    private const string ExistingNfoSource = MetadataSources.ExistingNfoName;
 
-    public async Task<IReadOnlyList<MovieCandidate>> SearchAsync(string query, int? year, CancellationToken ct = default)
+    private sealed record MatchSelection(MetadataSource Source, string SourceId);
+
+    public async Task<IReadOnlyList<MovieCandidate>> SearchAsync(string query, int? year, MetadataSource source = MetadataSource.Omdb, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(query))
         {
             return [];
         }
 
+        var trimmed = query.Trim();
+        return source switch
+        {
+            MetadataSource.Tmdb => await SearchTmdbAsync(trimmed, year, ct).ConfigureAwait(false),
+            MetadataSource.FilmsLk => await SearchFilmsLkAsync(trimmed, ct).ConfigureAwait(false),
+            _ => await SearchOmdbAsync(trimmed, year, ct).ConfigureAwait(false)
+        };
+    }
+
+    private async Task<IReadOnlyList<MovieCandidate>> SearchOmdbAsync(string trimmed, int? year, CancellationToken ct)
+    {
         var apiKey = await settings.GetOmdbApiKeyAsync(ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(apiKey))
         {
             throw new InvalidOperationException("Add an OMDb API key in Settings before searching.");
         }
-
-        var trimmed = query.Trim();
 
         // An IMDb ID (tt...) or an IMDb title link goes straight to that exact film. The year field is ignored.
         if (ImdbReference.TryParseImdbId(trimmed, out var imdbId))
@@ -43,7 +56,7 @@ public sealed class MovieMetadataService(
             try
             {
                 var direct = await omdb.GetByImdbIdAsync(apiKey, imdbId, ct).ConfigureAwait(false);
-                return [new MovieCandidate(direct.ImdbId, direct.Title, ParseYear(direct.Year), direct.PosterUrl)];
+                return [new MovieCandidate(direct.ImdbId, direct.Title, ParseYear(direct.Year), direct.PosterUrl, MetadataSource.Omdb, direct.ImdbId)];
             }
             catch (OmdbException ex) when (ex.Kind == OmdbErrorKind.NotFound)
             {
@@ -69,13 +82,63 @@ public sealed class MovieMetadataService(
 
         var candidates = results
             .Take(10)
-            .Select(r => new MovieCandidate(r.ImdbId, r.Title, r.Year, r.PosterUrl))
+            .Select(r => new MovieCandidate(r.ImdbId, r.Title, r.Year, r.PosterUrl, MetadataSource.Omdb, r.ImdbId))
             .ToList();
 
         return await EnrichPostersAsync(candidates, apiKey, ct).ConfigureAwait(false);
     }
 
-    public async Task<MetadataApplyResult> FetchAsync(Guid movieId, bool force, string? imdbIdOverride = null, CancellationToken ct = default)
+    private async Task<IReadOnlyList<MovieCandidate>> SearchTmdbAsync(string trimmed, int? year, CancellationToken ct)
+    {
+        var credential = await settings.GetTmdbCredentialAsync(ct).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(credential))
+        {
+            throw new InvalidOperationException("Add a TMDB API key or read access token in Settings before searching TMDB.");
+        }
+
+        IReadOnlyList<TmdbSearchItem> results;
+        try
+        {
+            results = await tmdb.SearchAsync(credential, trimmed, year, ct).ConfigureAwait(false);
+        }
+        catch (TmdbException ex) when (ex.Kind == TmdbErrorKind.NotFound)
+        {
+            results = [];
+        }
+
+        return results
+            .Take(10)
+            .Select(r => new MovieCandidate(null, r.Title, r.Year, r.PosterUrl, MetadataSource.Tmdb, r.TmdbId, r.OriginalTitle))
+            .ToList();
+    }
+
+    private async Task<IReadOnlyList<MovieCandidate>> SearchFilmsLkAsync(string trimmed, CancellationToken ct)
+    {
+        var results = await filmsLkClient.SearchAsync(trimmed, ct).ConfigureAwait(false);
+        return results
+            .Where(r => !string.IsNullOrWhiteSpace(r.PagePath))
+            .Take(10)
+            .Select(r => new MovieCandidate(null, r.Title, r.Year, r.PosterUrl, MetadataSource.FilmsLk, r.PagePath!, r.SinhalaTitle))
+            .ToList();
+    }
+
+    public Task<MetadataApplyResult> FetchAsync(Guid movieId, bool force, string? imdbIdOverride = null, CancellationToken ct = default)
+    {
+        var selection = string.IsNullOrWhiteSpace(imdbIdOverride)
+            ? null
+            : new MatchSelection(MetadataSource.Omdb, imdbIdOverride.Trim());
+        return FetchInternalAsync(movieId, force, selection, ct);
+    }
+
+    public Task<MetadataApplyResult> FetchAsync(Guid movieId, bool force, MetadataSource source, string sourceId, CancellationToken ct = default)
+    {
+        var selection = string.IsNullOrWhiteSpace(sourceId)
+            ? null
+            : new MatchSelection(source, sourceId.Trim());
+        return FetchInternalAsync(movieId, force, selection, ct);
+    }
+
+    private async Task<MetadataApplyResult> FetchInternalAsync(Guid movieId, bool force, MatchSelection? manualSelection, CancellationToken ct)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var movie = await db.Movies
@@ -88,7 +151,7 @@ public sealed class MovieMetadataService(
             return MetadataApplyResult.Failed("This film is no longer in the library.");
         }
 
-        var manual = !string.IsNullOrWhiteSpace(imdbIdOverride);
+        var manual = manualSelection is not null;
         if (!force && !manual && movie.State == MetadataState.Matched)
         {
             if (!string.IsNullOrWhiteSpace(movie.ImdbId) && movie.ParentsGuideFetchedUtc is null)
@@ -125,20 +188,15 @@ public sealed class MovieMetadataService(
             return MetadataApplyResult.Conflict(movie.ErrorMessage);
         }
 
-        var apiKey = await settings.GetOmdbApiKeyAsync(ct).ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(apiKey))
-        {
-            return await FailAsync(db, movie, state, "Add an OMDb API key in Settings to fetch movie details.", abortRemaining: true, ct)
-                .ConfigureAwait(false);
-        }
-
         var existingNfo = fileStore.GetExistingNfoPath(movie.FolderPath);
         var keepExistingNfo = state.NfoKeptExternal && !string.IsNullOrWhiteSpace(existingNfo) && !manual;
 
-        string targetImdbId;
+        MetadataSource targetSource;
+        string targetId;
         if (manual)
         {
-            targetImdbId = imdbIdOverride!.Trim();
+            targetSource = manualSelection!.Source;
+            targetId = manualSelection.SourceId;
         }
         else if (keepExistingNfo)
         {
@@ -147,16 +205,31 @@ public sealed class MovieMetadataService(
                 return MetadataApplyResult.Skipped("The existing NFO is being kept. There is no IMDb ID to fetch a poster with.");
             }
 
-            targetImdbId = movie.ImdbId;
+            targetSource = MetadataSource.Omdb;
+            targetId = movie.ImdbId;
+        }
+        else if (TryGetStoredSourceTarget(movie, out var storedSource, out var storedId))
+        {
+            // A film matched from TMDB or films.lk refreshes from the same source instead of falling back to OMDb.
+            targetSource = storedSource;
+            targetId = storedId;
         }
         else if (!string.IsNullOrWhiteSpace(movie.ImdbId) && movie.MetadataFetchedUtc is not null)
         {
             // A film that was already matched is refreshed by its confirmed IMDb ID. Re-running the
             // title search on every refresh could turn a confirmed match back into an ambiguous one.
-            targetImdbId = movie.ImdbId;
+            targetSource = MetadataSource.Omdb;
+            targetId = movie.ImdbId;
         }
         else
         {
+            var apiKey = await settings.GetOmdbApiKeyAsync(ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(apiKey))
+            {
+                return await FailAsync(db, movie, state, "Add an OMDb API key in Settings to fetch movie details.", abortRemaining: true, ct)
+                    .ConfigureAwait(false);
+            }
+
             IReadOnlyList<OmdbSearchItem> candidates;
             try
             {
@@ -171,8 +244,8 @@ public sealed class MovieMetadataService(
             if (candidates.Count == 0)
             {
                 var message = movie.Year is { } year
-                    ? $"No OMDb match was found for \"{movie.Title}\" ({year}). Use Fix match to search manually."
-                    : $"No OMDb match was found for \"{movie.Title}\". Use Fix match to search manually.";
+                    ? $"No OMDb match was found for \"{movie.Title}\" ({year}). Use Fix match to search OMDb, TMDB or films.lk."
+                    : $"No OMDb match was found for \"{movie.Title}\". Use Fix match to search OMDb, TMDB or films.lk.";
                 return await FailAsync(db, movie, state, message, abortRemaining: false, ct).ConfigureAwait(false);
             }
 
@@ -181,7 +254,7 @@ public sealed class MovieMetadataService(
             {
                 var reviewCandidates = decision.RankedCandidates
                     .Take(8)
-                    .Select(c => new MovieCandidate(c.Item.ImdbId, c.Item.Title, c.Item.Year, c.Item.PosterUrl))
+                    .Select(c => new MovieCandidate(c.Item.ImdbId, c.Item.Title, c.Item.Year, c.Item.PosterUrl, MetadataSource.Omdb, c.Item.ImdbId))
                     .ToList();
                 reviewCandidates = (await EnrichPostersAsync(reviewCandidates, apiKey, ct).ConfigureAwait(false)).ToList();
 
@@ -198,36 +271,119 @@ public sealed class MovieMetadataService(
                     reviewCandidates.Count);
             }
 
-            targetImdbId = decision.Best.ImdbId;
+            targetSource = MetadataSource.Omdb;
+            targetId = decision.Best.ImdbId;
         }
 
-        OmdbMovie detail;
-        try
+        MovieMetadata metadata;
+        string sourceLabel;
+        string sourceIdForState;
+        string? posterUrl;
+        string? languageForPoster;
+        ParentsGuideRatings? parentsGuide = null;
+
+        if (targetSource == MetadataSource.Omdb)
         {
-            detail = await omdb.GetByImdbIdAsync(apiKey, targetImdbId, ct).ConfigureAwait(false);
+            var apiKey = await settings.GetOmdbApiKeyAsync(ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(apiKey))
+            {
+                return await FailAsync(db, movie, state, "Add an OMDb API key in Settings to fetch movie details.", abortRemaining: true, ct)
+                    .ConfigureAwait(false);
+            }
+
+            OmdbMovie detail;
+            try
+            {
+                detail = await omdb.GetByImdbIdAsync(apiKey, targetId, ct).ConfigureAwait(false);
+            }
+            catch (OmdbException ex)
+            {
+                logger.LogWarning(ex, "OMDb detail fetch failed for {MovieId} ({ImdbId}).", movie.Id, targetId);
+                return await FailAsync(db, movie, state, FriendlyMessage(ex), AbortRemaining(ex), ct).ConfigureAwait(false);
+            }
+
+            // When an existing NFO is being kept, only the missing poster is fetched. Metadata facts stay owned by that NFO.
+            if (keepExistingNfo)
+            {
+                return await FetchPosterOnlyAsync(db, movie, state, detail, apiKey, ct).ConfigureAwait(false);
+            }
+
+            metadata = Map(detail);
+            // OMDb has no original-title field, so keep the Sinhala title from the folder name
+            // for NFO writers and the bilingual display title.
+            ApplyNativeSinhalaTitle(movie, metadata);
+            sourceLabel = ProviderName;
+            sourceIdForState = detail.ImdbId;
+            posterUrl = detail.PosterUrl;
+            languageForPoster = detail.Language;
+            parentsGuide = await FetchParentsGuideSafeAsync(detail.ImdbId, ct).ConfigureAwait(false);
         }
-        catch (OmdbException ex)
+        else if (targetSource == MetadataSource.Tmdb)
         {
-            logger.LogWarning(ex, "OMDb detail fetch failed for {MovieId} ({ImdbId}).", movie.Id, targetImdbId);
-            return await FailAsync(db, movie, state, FriendlyMessage(ex), AbortRemaining(ex), ct).ConfigureAwait(false);
+            var credential = await settings.GetTmdbCredentialAsync(ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(credential))
+            {
+                return await FailAsync(
+                    db, movie, state,
+                    "Add a TMDB API key or read access token in Settings to fetch TMDB details.",
+                    abortRemaining: false, ct).ConfigureAwait(false);
+            }
+
+            TmdbMovie detail;
+            try
+            {
+                detail = await tmdb.GetByTmdbIdAsync(credential, targetId, ct).ConfigureAwait(false);
+            }
+            catch (TmdbException ex)
+            {
+                logger.LogWarning(ex, "TMDB detail fetch failed for {MovieId} ({TmdbId}).", movie.Id, targetId);
+                return await FailAsync(db, movie, state, FriendlyTmdbMessage(ex), AbortRemaining(ex), ct).ConfigureAwait(false);
+            }
+
+            metadata = MapTmdb(detail);
+            ApplyNativeSinhalaTitle(movie, metadata);
+            sourceLabel = MetadataSources.TmdbName;
+            sourceIdForState = detail.TmdbId;
+            posterUrl = detail.PosterUrl;
+            languageForPoster = detail.Language;
+            if (!string.IsNullOrWhiteSpace(metadata.ImdbId))
+            {
+                parentsGuide = await FetchParentsGuideSafeAsync(metadata.ImdbId, ct).ConfigureAwait(false);
+            }
+        }
+        else
+        {
+            FilmsLkMovie? detail;
+            try
+            {
+                detail = await filmsLkClient.GetMovieAsync(targetId, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "films.lk detail fetch failed for {MovieId} ({PagePath}).", movie.Id, targetId);
+                detail = null;
+            }
+
+            if (detail is null)
+            {
+                return await FailAsync(
+                    db, movie, state,
+                    "films.lk could not load that film page. Check the result in Fix match and try again.",
+                    abortRemaining: false, ct).ConfigureAwait(false);
+            }
+
+            metadata = MapFilmsLk(detail);
+            ApplyNativeSinhalaTitle(movie, metadata);
+            sourceLabel = MetadataSources.FilmsLkName;
+            sourceIdForState = !string.IsNullOrWhiteSpace(detail.PagePath) ? detail.PagePath! : targetId;
+            posterUrl = detail.PosterUrl;
+            languageForPoster = detail.Language;
         }
 
-        // When an existing NFO is being kept, only the missing poster is fetched. Metadata facts stay owned by that NFO.
-        if (keepExistingNfo)
-        {
-            return await FetchPosterOnlyAsync(db, movie, state, detail, apiKey, ct).ConfigureAwait(false);
-        }
-
-        var metadata = Map(detail);
-        // OMDb has no original-title field, so keep the Sinhala title from the folder name
-        // for NFO writers and the bilingual display title.
-        var sinhalaTitle = MovieTitleFormatter.ExtractSinhalaTitle(movie.FolderName, movie.VideoFileName);
-        if (!string.IsNullOrWhiteSpace(sinhalaTitle))
-        {
-            metadata.OriginalTitle = sinhalaTitle;
-        }
-
-        var parentsGuide = await FetchParentsGuideSafeAsync(detail.ImdbId, ct).ConfigureAwait(false);
         var existingPoster = fileStore.ReadExistingPosterFileName(movie.FolderPath);
         var keepExistingPoster = state.PosterKeptExternal && existingPoster is not null;
 
@@ -236,7 +392,7 @@ public sealed class MovieMetadataService(
         string? notice = null;
         if (!keepExistingPoster)
         {
-            var poster = await ResolvePosterAsync(movie, detail, ct).ConfigureAwait(false);
+            var poster = await ResolvePosterAsync(movie, posterUrl, languageForPoster, sourceLabel, ct).ConfigureAwait(false);
             posterBytes = poster.Poster?.Bytes;
             posterExtension = poster.Poster?.Extension;
             notice = poster.Notice;
@@ -249,7 +405,8 @@ public sealed class MovieMetadataService(
 
             await fileStore.WriteNfoAsync(movie.FolderPath, metadata, state, ct).ConfigureAwait(false);
             state.ImdbId = metadata.ImdbId;
-            state.Source = ProviderName;
+            state.Source = sourceLabel;
+            state.SourceId = sourceIdForState;
             state.MetadataFetchedUtc = DateTime.UtcNow;
             state.IsManualMatch = manual;
             fileStore.SaveState(movie.FolderPath, state);
@@ -269,7 +426,9 @@ public sealed class MovieMetadataService(
                 abortRemaining: false, ct).ConfigureAwait(false);
         }
 
-        MovieMapper.Apply(movie, metadata, manual ? "OMDb (manual match)" : ProviderName);
+        MovieMapper.Apply(movie, metadata, sourceLabel);
+        movie.SourceId = sourceIdForState;
+        movie.IsManualMatch = manual;
         if (parentsGuide is not null)
         {
             movie.SexNuditySeverity = parentsGuide.SexNudity;
@@ -289,8 +448,36 @@ public sealed class MovieMetadataService(
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
 
         return MetadataApplyResult.Matched(
-            $"{movie.Title} updated from OMDb.",
+            $"{movie.Title} updated from {sourceLabel}.",
             movie.NoticeMessage);
+    }
+
+    private static bool TryGetStoredSourceTarget(Movie movie, out MetadataSource source, out string sourceId)
+    {
+        source = MetadataSources.FromStoredName(movie.Source);
+        sourceId = movie.SourceId?.Trim() ?? string.Empty;
+        if (source == MetadataSource.Omdb || sourceId.Length == 0)
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static void ApplyNativeSinhalaTitle(Movie movie, MovieMetadata metadata)
+    {
+        // OMDb has no original-title field, so the Sinhala title from the folder name fills it in.
+        // For sources that already provide a Sinhala original title, keep the provider's exact spelling.
+        if (MovieTitleFormatter.ContainsSinhala(metadata.OriginalTitle))
+        {
+            return;
+        }
+
+        var sinhalaTitle = MovieTitleFormatter.ExtractSinhalaTitle(movie.FolderName, movie.VideoFileName);
+        if (!string.IsNullOrWhiteSpace(sinhalaTitle))
+        {
+            metadata.OriginalTitle = sinhalaTitle;
+        }
     }
 
     public async Task<MetadataApplyResult> ResolveConflictAsync(Guid movieId, ConflictAction action, CancellationToken ct = default)
@@ -314,7 +501,10 @@ public sealed class MovieMetadataService(
 
         if (action == ConflictAction.BackupAndReplace)
         {
-            if (string.IsNullOrWhiteSpace(apiKey))
+            var replaceSource = TryGetStoredSourceTarget(movie, out var storedSource, out _)
+                ? storedSource
+                : MetadataSource.Omdb;
+            if (replaceSource == MetadataSource.Omdb && string.IsNullOrWhiteSpace(apiKey))
             {
                 return MetadataApplyResult.Failed("Add an OMDb API key in Settings before replacing existing files.", abortRemaining: true);
             }
@@ -353,6 +543,7 @@ public sealed class MovieMetadataService(
             state.NfoFileName = Path.GetFileName(existingNfo);
             state.ImdbId = parsed.ImdbId ?? state.ImdbId;
             state.Source = ExistingNfoSource;
+            state.SourceId = parsed.ImdbId ?? parsed.TmdbId;
             state.MetadataFetchedUtc = DateTime.UtcNow;
             state.IsManualMatch = false;
 
@@ -376,7 +567,8 @@ public sealed class MovieMetadataService(
                     try
                     {
                         var detail = await omdb.GetByImdbIdAsync(apiKey, parsed.ImdbId, ct).ConfigureAwait(false);
-                        var resolved = await ResolvePosterAsync(movie, detail, ct).ConfigureAwait(false);
+                        var resolved = await ResolvePosterAsync(
+                            movie, detail.PosterUrl, detail.Language, MetadataSources.OmdbName, ct).ConfigureAwait(false);
                         notice = resolved.Notice;
                         if (resolved.Poster is not null)
                         {
@@ -405,6 +597,7 @@ public sealed class MovieMetadataService(
             }
 
             MovieMapper.Apply(movie, parsed, ExistingNfoSource);
+            movie.SourceId = parsed.ImdbId ?? parsed.TmdbId;
             movie.State = MetadataState.Matched;
             movie.ErrorMessage = null;
             movie.CandidatesJson = null;
@@ -465,7 +658,8 @@ public sealed class MovieMetadataService(
             return MetadataApplyResult.Matched("Existing NFO and poster kept.", null);
         }
 
-        var resolved = await ResolvePosterAsync(movie, detail, ct).ConfigureAwait(false);
+        var resolved = await ResolvePosterAsync(
+            movie, detail.PosterUrl, detail.Language, MetadataSources.OmdbName, ct).ConfigureAwait(false);
         var notice = resolved.Notice;
         if (resolved.Poster is not null)
         {
@@ -536,31 +730,39 @@ public sealed class MovieMetadataService(
     }
 
     /// <summary>
-    /// Downloads the OMDb poster, falling back to films.lk for Sinhala films whose OMDb poster is
+    /// Downloads the provider's poster, falling back to films.lk for Sinhala films whose primary poster is
     /// missing or returns an error (common for recent Sri Lankan releases).
     /// </summary>
-    private async Task<(DownloadedPoster? Poster, string? Notice)> ResolvePosterAsync(Movie movie, OmdbMovie detail, CancellationToken ct)
+    private async Task<(DownloadedPoster? Poster, string? Notice)> ResolvePosterAsync(
+        Movie movie,
+        string? primaryPosterUrl,
+        string? language,
+        string sourceLabel,
+        CancellationToken ct)
     {
-        string? omdbNotice;
-        if (string.IsNullOrWhiteSpace(detail.PosterUrl))
+        string? primaryNotice;
+        if (string.IsNullOrWhiteSpace(primaryPosterUrl))
         {
-            omdbNotice = "OMDb has no poster for this title.";
+            primaryNotice = sourceLabel == MetadataSources.OmdbName
+                ? "OMDb has no poster for this title."
+                : $"{sourceLabel} has no poster for this title.";
         }
         else
         {
             try
             {
-                var downloaded = await posterDownloader.DownloadAsync(detail.PosterUrl, ct).ConfigureAwait(false);
+                var downloaded = await posterDownloader.DownloadAsync(primaryPosterUrl, ct).ConfigureAwait(false);
                 return (downloaded, null);
             }
             catch (PosterDownloadException ex)
             {
-                omdbNotice = "Poster not saved: " + ex.Message;
+                primaryNotice = "Poster not saved: " + ex.Message;
                 logger.LogWarning(ex, "Poster download failed for {MovieId}.", movie.Id);
             }
         }
 
-        if (MovieTitleFormatter.IsSinhala(movie) || MovieTitleFormatter.IsSinhalaLanguage(detail.Language))
+        if (sourceLabel != MetadataSources.FilmsLkName &&
+            (MovieTitleFormatter.IsSinhala(movie) || MovieTitleFormatter.IsSinhalaLanguage(language)))
         {
             try
             {
@@ -573,7 +775,10 @@ public sealed class MovieMetadataService(
                 if (!string.IsNullOrWhiteSpace(posterUrl))
                 {
                     var downloaded = await posterDownloader.DownloadAsync(posterUrl, ct).ConfigureAwait(false);
-                    return (downloaded, "Poster saved from films.lk. OMDb had no usable poster.");
+                    var fallbackMessage = sourceLabel == MetadataSources.OmdbName
+                        ? "Poster saved from films.lk. OMDb had no usable poster."
+                        : $"Poster saved from films.lk. {sourceLabel} had no usable poster.";
+                    return (downloaded, fallbackMessage);
                 }
             }
             catch (PosterDownloadException ex)
@@ -582,7 +787,7 @@ public sealed class MovieMetadataService(
             }
         }
 
-        return (null, omdbNotice);
+        return (null, primaryNotice);
     }
 
     /// <summary>
@@ -609,12 +814,16 @@ public sealed class MovieMetadataService(
 
             try
             {
-                var detail = await omdb.GetByImdbIdAsync(apiKey, candidate.ImdbId, ct).ConfigureAwait(false);
-                enriched.Add(new MovieCandidate(
-                    string.IsNullOrWhiteSpace(detail.ImdbId) ? candidate.ImdbId : detail.ImdbId,
-                    string.IsNullOrWhiteSpace(detail.Title) ? candidate.Title : detail.Title,
-                    ParseYear(detail.Year) ?? candidate.Year,
-                    detail.PosterUrl));
+                var detail = await omdb.GetByImdbIdAsync(apiKey, candidate.ImdbId!, ct).ConfigureAwait(false);
+                var resolvedId = string.IsNullOrWhiteSpace(detail.ImdbId) ? candidate.ImdbId : detail.ImdbId;
+                enriched.Add(candidate with
+                {
+                    ImdbId = resolvedId,
+                    SourceId = string.IsNullOrWhiteSpace(candidate.SourceId) ? resolvedId ?? string.Empty : candidate.SourceId,
+                    Title = string.IsNullOrWhiteSpace(detail.Title) ? candidate.Title : detail.Title,
+                    Year = ParseYear(detail.Year) ?? candidate.Year,
+                    PosterUrl = detail.PosterUrl
+                });
             }
             catch (OmdbException ex)
             {
@@ -717,6 +926,55 @@ public sealed class MovieMetadataService(
         };
     }
 
+    private static MovieMetadata MapTmdb(TmdbMovie tmdb)
+    {
+        var title = tmdb.Title.Trim();
+        var originalTitle = !string.IsNullOrWhiteSpace(tmdb.OriginalTitle) &&
+                            !tmdb.OriginalTitle.Trim().Equals(title, StringComparison.OrdinalIgnoreCase)
+            ? tmdb.OriginalTitle.Trim()
+            : null;
+        return new MovieMetadata
+        {
+            Title = title,
+            OriginalTitle = originalTitle,
+            Year = tmdb.Released?.Year,
+            Premiered = tmdb.Released,
+            RuntimeMinutes = tmdb.RuntimeMinutes,
+            Plot = tmdb.Plot,
+            RatedRaw = tmdb.RatedRaw,
+            ParentalRating = tmdb.ParentalRating,
+            Genres = tmdb.Genres.ToList(),
+            Director = tmdb.Director,
+            Writers = tmdb.Writers,
+            Actors = tmdb.Actors,
+            Language = tmdb.Language,
+            Country = tmdb.Country,
+            ImdbId = tmdb.ImdbId,
+            TmdbId = tmdb.TmdbId,
+            PosterUrl = tmdb.PosterUrl
+        };
+    }
+
+    private static MovieMetadata MapFilmsLk(FilmsLkMovie film)
+    {
+        return new MovieMetadata
+        {
+            Title = film.Title.Trim(),
+            OriginalTitle = film.SinhalaTitle,
+            Year = film.Year,
+            Premiered = film.Released,
+            RuntimeMinutes = film.RuntimeMinutes,
+            Plot = film.Plot,
+            Genres = film.Genres.ToList(),
+            Director = film.Director,
+            Writers = film.Writers,
+            Actors = film.Actors,
+            Language = film.Language,
+            Country = film.Country,
+            PosterUrl = film.PosterUrl
+        };
+    }
+
     private static void SyncStateWithDisk(Movie movie, MovieSidecarState state)
     {
         if (state.NfoKeptExternal && string.IsNullOrWhiteSpace(GetExistingNfoPathSafe(movie.FolderPath)))
@@ -785,6 +1043,9 @@ public sealed class MovieMetadataService(
     private static bool AbortRemaining(OmdbException ex) =>
         ex.Kind is OmdbErrorKind.InvalidApiKey or OmdbErrorKind.RateLimited;
 
+    private static bool AbortRemaining(TmdbException ex) =>
+        ex.Kind is TmdbErrorKind.InvalidCredential or TmdbErrorKind.RateLimited;
+
     private static string FriendlyMessage(OmdbException ex) => ex.Kind switch
     {
         OmdbErrorKind.InvalidApiKey => "OMDb rejected the API key. Update it in Settings.",
@@ -792,6 +1053,15 @@ public sealed class MovieMetadataService(
         OmdbErrorKind.Network => "Could not reach OMDb. Check your connection and try again.",
         OmdbErrorKind.TooManyResults => ex.Message,
         _ => "OMDb returned a response that could not be read. Try again in a moment."
+    };
+
+    private static string FriendlyTmdbMessage(TmdbException ex) => ex.Kind switch
+    {
+        TmdbErrorKind.InvalidCredential => "TMDB rejected the API key. Update it in Settings.",
+        TmdbErrorKind.RateLimited => "TMDB's request limit was reached. Try again later.",
+        TmdbErrorKind.NotFound => "TMDB has no match for that title.",
+        TmdbErrorKind.Network => string.IsNullOrWhiteSpace(ex.Message) ? "Could not reach TMDB. Check your connection and try again." : ex.Message,
+        _ => "TMDB returned a response that could not be read. Try again in a moment."
     };
 
     private static string? CombineNotices(string? first, string? second)
