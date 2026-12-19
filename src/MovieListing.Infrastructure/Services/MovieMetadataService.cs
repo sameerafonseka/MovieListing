@@ -16,6 +16,7 @@ public sealed class MovieMetadataService(
     PosterDownloader posterDownloader,
     IFilmsLkPosterFinder filmsLkPosterFinder,
     IFilmsLkClient filmsLkClient,
+    IImdbTitleFactsClient imdbTitleFacts,
     IImdbParentsGuideClient parentsGuideClient,
     IMovieFileStore fileStore,
     ISettingsService settings,
@@ -384,6 +385,26 @@ public sealed class MovieMetadataService(
             languageForPoster = detail.Language;
         }
 
+        // OMDb can return imdbRating "N/A" even when IMDb has a rating (for example "A Song for Imogene").
+        // Fill the missing rating and vote count directly from IMDb when it has an IMDb ID.
+        ImdbTitleFacts? imdbFacts = null;
+        if (metadata.ImdbRating is null && !string.IsNullOrWhiteSpace(metadata.ImdbId))
+        {
+            imdbFacts = await FetchImdbFactsSafeAsync(metadata.ImdbId, ct).ConfigureAwait(false);
+            if (imdbFacts is not null)
+            {
+                if (imdbFacts.Rating is > 0)
+                {
+                    metadata.ImdbRating = imdbFacts.Rating;
+                }
+
+                if (imdbFacts.Votes is > 0)
+                {
+                    metadata.ImdbVotes = imdbFacts.Votes;
+                }
+            }
+        }
+
         var existingPoster = fileStore.ReadExistingPosterFileName(movie.FolderPath);
         var keepExistingPoster = state.PosterKeptExternal && existingPoster is not null;
 
@@ -392,7 +413,8 @@ public sealed class MovieMetadataService(
         string? notice = null;
         if (!keepExistingPoster)
         {
-            var poster = await ResolvePosterAsync(movie, posterUrl, languageForPoster, sourceLabel, ct).ConfigureAwait(false);
+            var poster = await ResolvePosterAsync(
+                movie, posterUrl, languageForPoster, sourceLabel, metadata.ImdbId, imdbFacts, ct).ConfigureAwait(false);
             posterBytes = poster.Poster?.Bytes;
             posterExtension = poster.Poster?.Extension;
             notice = poster.Notice;
@@ -568,7 +590,7 @@ public sealed class MovieMetadataService(
                     {
                         var detail = await omdb.GetByImdbIdAsync(apiKey, parsed.ImdbId, ct).ConfigureAwait(false);
                         var resolved = await ResolvePosterAsync(
-                            movie, detail.PosterUrl, detail.Language, MetadataSources.OmdbName, ct).ConfigureAwait(false);
+                            movie, detail.PosterUrl, detail.Language, MetadataSources.OmdbName, detail.ImdbId, null, ct).ConfigureAwait(false);
                         notice = resolved.Notice;
                         if (resolved.Poster is not null)
                         {
@@ -659,7 +681,7 @@ public sealed class MovieMetadataService(
         }
 
         var resolved = await ResolvePosterAsync(
-            movie, detail.PosterUrl, detail.Language, MetadataSources.OmdbName, ct).ConfigureAwait(false);
+            movie, detail.PosterUrl, detail.Language, MetadataSources.OmdbName, detail.ImdbId, null, ct).ConfigureAwait(false);
         var notice = resolved.Notice;
         if (resolved.Poster is not null)
         {
@@ -729,15 +751,34 @@ public sealed class MovieMetadataService(
         }
     }
 
+    private async Task<ImdbTitleFacts?> FetchImdbFactsSafeAsync(string imdbId, CancellationToken ct)
+    {
+        try
+        {
+            return await imdbTitleFacts.GetAsync(imdbId, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "IMDb title facts lookup failed for {ImdbId}.", imdbId);
+            return null;
+        }
+    }
+
     /// <summary>
-    /// Downloads the provider's poster, falling back to films.lk for Sinhala films whose primary poster is
-    /// missing or returns an error (common for recent Sri Lankan releases).
+    /// Downloads the provider's poster, falling back to IMDb when the primary poster URL is missing or
+    /// returns an error, and then to films.lk for Sinhala films without a usable IMDb poster.
     /// </summary>
     private async Task<(DownloadedPoster? Poster, string? Notice)> ResolvePosterAsync(
         Movie movie,
         string? primaryPosterUrl,
         string? language,
         string sourceLabel,
+        string? imdbId,
+        ImdbTitleFacts? imdbFacts,
         CancellationToken ct)
     {
         string? primaryNotice;
@@ -758,6 +799,32 @@ public sealed class MovieMetadataService(
             {
                 primaryNotice = "Poster not saved: " + ex.Message;
                 logger.LogWarning(ex, "Poster download failed for {MovieId}.", movie.Id);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(imdbId))
+        {
+            try
+            {
+                var facts = imdbFacts ?? await FetchImdbFactsSafeAsync(imdbId, ct).ConfigureAwait(false);
+                var imdbPosterUrl = facts?.PosterUrl;
+                if (!string.IsNullOrWhiteSpace(imdbPosterUrl) &&
+                    !string.Equals(imdbPosterUrl, primaryPosterUrl, StringComparison.OrdinalIgnoreCase))
+                {
+                    var downloaded = await posterDownloader.DownloadAsync(imdbPosterUrl, ct).ConfigureAwait(false);
+                    var imdbNotice = sourceLabel == MetadataSources.OmdbName
+                        ? "Poster saved from IMDb. OMDb's poster URL was missing or did not load."
+                        : $"Poster saved from IMDb. {sourceLabel}'s poster URL was missing or did not load.";
+                    return (downloaded, imdbNotice);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (PosterDownloadException ex)
+            {
+                logger.LogWarning(ex, "IMDb poster download failed for {MovieId}.", movie.Id);
             }
         }
 

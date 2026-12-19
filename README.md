@@ -13,6 +13,7 @@ A local-only film catalog for Windows, built with Blazor Server and .NET 10. Poi
 - Search by title, actor or director. Sort by title, IMDb rating, year, recently added or runtime.
 - Review uncertain matches instead of silently attaching the wrong film. **Fix match** searches OMDb, TMDB (with an optional API key or read access token) or films.lk (no key needed), accepts a film title, a bare IMDb ID (`tt0133093`) or an IMDb title URL (`https://www.imdb.com/title/tt0133093/`), shows posters, and links every result to its source page. This lets Sinhala films that are missing from IMDb/OMDb still be matched through TMDB or films.lk. OMDb short search records that omit a poster are checked against the full title record to fill in the artwork when available.
 - Matches from TMDB or films.lk save their provider ID in `.movievault/movie.json` (TMDB also writes a standard `tmdb` unique ID into `movie.nfo`), so **Refresh details** keeps using the same source instead of searching OMDb again.
+- If a poster URL is missing or returns an error such as 404, MovieListing retries with the film's primary IMDb image (when it has an IMDb ID), then falls back to films.lk for Sinhala films. A missing IMDb rating/vote count is also filled from IMDb when OMDb returns `N/A`; refresh an already-saved film to backfill it.
 - Existing `movie.nfo` or `poster.jpg` files are never overwritten silently. Choose **Use existing files** or **Back up & fetch from OMDb**; backups go to `.movievault/backups/<timestamp>/`.
 - Refresh or re-fetch individual films from the detail page.
 
@@ -143,7 +144,7 @@ The pipeline tests use temporary film folders, fake OMDb/TMDB/films.lk clients a
 
 ## Notes and limits
 
-- OMDb is the automatic scan/fetch provider; TMDB and films.lk are available as manual **Fix match** sources (and films.lk remains the poster fallback for Sinhala films). Providers are queried over the network only for searches, details and poster downloads. An invalid or missing OMDb key is reported in Settings and in the scan summary.
+- OMDb is the automatic scan/fetch provider; TMDB and films.lk are available as manual **Fix match** sources (and films.lk remains the poster fallback for Sinhala films when IMDb has no poster). Providers are queried over the network only for searches, details and poster downloads. An invalid or missing OMDb key is reported in Settings and in the scan summary.
 - Metadata from TMDB and films.lk is saved in the same `movie.nfo` and `poster.jpg` format; when a provider has no IMDb ID, the NFO is written without an IMDb ID.
 - OMDb supplies one poster per film. No backdrop/fanart is saved in the first version.
 - Folder availability is checked on every scan. An unavailable drive keeps its previous index entries instead of deleting them.
