@@ -39,7 +39,7 @@
             <label class="field match__search-year">
                 <span>Year</span>
                 <input type="number" class="input" @bind="_yearText" placeholder="Any" inputmode="numeric"
-                       disabled="@IsImdbQuery" title="@(IsImdbQuery ? "Year is ignored when searching by IMDb ID or link" : null)" />
+                       disabled="@IsDirectReference" title="@(IsDirectReference ? "Year is ignored when searching by a direct link or ID" : null)" />
             </label>
             <button type="submit" class="btn btn--primary match__search-btn" disabled="@(_searching || _applyingKey is not null)">
                 @if (_searching)
@@ -156,17 +156,26 @@
     private string? _applyingKey;
     private string? _error;
 
-    private bool IsImdbQuery =>
-        _source == MetadataSource.Omdb &&
-        ImdbReference.TryParseImdbId(_query, out _);
+    private bool IsDirectReference => _source switch
+    {
+        MetadataSource.Omdb => ImdbReference.TryParseImdbId(_query, out _),
+        MetadataSource.Tmdb => TmdbReference.TryParseMovieId(_query, out _),
+        MetadataSource.FilmsLk => FilmsLkReference.TryParsePagePath(_query, out _),
+        _ => false
+    };
 
     private string SearchLabel
     {
         get
         {
-            if (IsImdbQuery)
+            if (IsDirectReference)
             {
-                return "IMDb reference";
+                return _source switch
+                {
+                    MetadataSource.Tmdb => "TMDB link or ID",
+                    MetadataSource.FilmsLk => "films.lk link",
+                    _ => "IMDb reference"
+                };
             }
 
             return _source switch
@@ -180,8 +189,8 @@
 
     private string SearchPlaceholder => _source switch
     {
-        MetadataSource.Tmdb => "Film title",
-        MetadataSource.FilmsLk => "English or Sinhala film title",
+        MetadataSource.Tmdb => "Film title, 550 or https://www.themoviedb.org/movie/550",
+        MetadataSource.FilmsLk => "English/Sinhala title or https://www.films.lk/film-name.html",
         _ => "Film title, tt0133093 or https://www.imdb.com/title/tt0133093/"
     };
 
@@ -192,9 +201,9 @@
             switch (_source)
             {
                 case MetadataSource.Tmdb:
-                    return "Search TMDB by film title. Add a free TMDB API key or read access token in Settings to use this source.";
+                    return "Search TMDB by film title, or paste a TMDB movie ID or link (for example https://www.themoviedb.org/movie/550). Add a free TMDB API key or read access token in Settings to use this source.";
                 case MetadataSource.FilmsLk:
-                    return "Search films.lk by the English or Sinhala title. films.lk needs no API key.";
+                    return "Search films.lk by the English or Sinhala title, or paste a films.lk film page link. films.lk needs no API key.";
                 default:
                     return "Search by film title, or paste an IMDb ID (tt…) or an IMDb title URL to jump straight to that film. The year is only used for title searches.";
             }
@@ -203,8 +212,8 @@
 
     private string EmptyHint => _source switch
     {
-        MetadataSource.Tmdb => "Try another title, clear the year, or check the TMDB key in Settings.",
-        MetadataSource.FilmsLk => "Try the English or Sinhala title, or clear the year.",
+        MetadataSource.Tmdb => "Try another title, clear the year, check the link, or check the TMDB key in Settings.",
+        MetadataSource.FilmsLk => "Try the English or Sinhala title, check the link, or clear the year.",
         _ => "Try another title, clear the year, or paste an IMDb ID / IMDb title link."
     };
 
@@ -244,15 +253,18 @@
         _hasSearched = false;
         if (string.IsNullOrWhiteSpace(_query))
         {
-            _error = _source == MetadataSource.Omdb
-                ? "Enter a film title, an IMDb ID, or an IMDb title link."
-                : "Enter a film title.";
+            _error = _source switch
+            {
+                MetadataSource.Tmdb => "Enter a film title, a TMDB ID, or a TMDB movie link.",
+                MetadataSource.FilmsLk => "Enter a film title or a films.lk film link.",
+                _ => "Enter a film title, an IMDb ID, or an IMDb title link."
+            };
             return;
         }
 
         int? year = null;
-        // An IMDb ID/URL identifies one exact title, so the year field is ignored for that lookup.
-        if (!IsImdbQuery && !string.IsNullOrWhiteSpace(_yearText))
+        // A direct link/ID identifies one exact title, so the year field is ignored for that lookup.
+        if (!IsDirectReference && !string.IsNullOrWhiteSpace(_yearText))
         {
             if (!int.TryParse(_yearText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) || parsed < 1888 || parsed > 2200)
             {
@@ -289,6 +301,10 @@
 
         _applyingKey = KeyOf(candidate);
         _error = null;
+        // Render the spinner before the fetch starts so the clicked button responds immediately.
+        StateHasChanged();
+        await Task.Delay(25);
+
         MetadataApplyResult result;
         try
         {

@@ -292,6 +292,103 @@ public class AlternativeSourceMatchTests
     }
 
     [Fact]
+    public async Task Tmdb_Search_Accepts_Movie_Links_And_Ids()
+    {
+        using var temp = new TempDirectory();
+        await using var app = await TestApp.CreateAsync(temp);
+        using (var setupScope = app.Services.CreateScope())
+        {
+            await setupScope.ServiceProvider.GetRequiredService<ISettingsService>().SaveTmdbCredentialAsync("tmdb-key");
+        }
+
+        app.Tmdb.Details["777"] = new TmdbMovie
+        {
+            TmdbId = "777",
+            Title = "Sinhala Night",
+            OriginalTitle = TmdbFilm.SinhalaTitle,
+            Released = new DateOnly(2025, 2, 14),
+            PosterUrl = "https://posters.test/tmdb.jpg",
+            ImdbId = FakeOmdbClient.SinhalaFilmId
+        };
+
+        using var scope = app.Services.CreateScope();
+        var metadata = scope.ServiceProvider.GetRequiredService<IMovieMetadataService>();
+
+        var byLink = await metadata.SearchAsync(
+            "https://www.themoviedb.org/movie/777-sinhala-night?language=en-US", 1999, MetadataSource.Tmdb);
+        var candidate = Assert.Single(byLink);
+        Assert.Equal(MetadataSource.Tmdb, candidate.Source);
+        Assert.Equal("777", candidate.Key);
+        Assert.Equal("Sinhala Night", candidate.Title);
+        Assert.Equal(TmdbFilm.SinhalaTitle, candidate.OriginalTitle);
+        Assert.Equal(2025, candidate.Year);
+        Assert.Equal("https://posters.test/tmdb.jpg", candidate.PosterUrl);
+        Assert.Equal(FakeOmdbClient.SinhalaFilmId, candidate.ImdbId);
+        Assert.Equal("https://www.themoviedb.org/movie/777", MetadataSources.GetCandidateUrl(candidate));
+        Assert.Equal(1, app.Tmdb.DetailCalls);
+        Assert.Equal(0, app.Tmdb.SearchCalls);
+
+        var byId = await metadata.SearchAsync("777", null, MetadataSource.Tmdb);
+        Assert.Single(byId);
+        Assert.Equal(2, app.Tmdb.DetailCalls);
+        Assert.Equal(0, app.Tmdb.SearchCalls);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => metadata.SearchAsync("https://www.themoviedb.org/tv/1399", null, MetadataSource.Tmdb));
+        Assert.Contains("TMDB", error.Message);
+        Assert.Equal(2, app.Tmdb.DetailCalls);
+    }
+
+    [Fact]
+    public async Task FilmsLk_Search_Accepts_Film_Page_Links()
+    {
+        using var temp = new TempDirectory();
+        await using var app = await TestApp.CreateAsync(temp);
+        const string pagePath = "/kasi-Sinhala-film-9999.html";
+        app.FilmsLk.Movies[pagePath] = new FilmsLkMovie(
+            "Kasi",
+            FilmsLkFilm.SinhalaTitle,
+            2025,
+            new DateOnly(2025, 1, 10),
+            105,
+            "https://posters.test/kasi.jpg",
+            ["Drama"],
+            "Plot from films.lk.",
+            "Nimal Perera",
+            "Kamal Silva",
+            "Actor One, Actor Two",
+            "Sinhala",
+            "Sri Lanka",
+            pagePath);
+
+        using var scope = app.Services.CreateScope();
+        var metadata = scope.ServiceProvider.GetRequiredService<IMovieMetadataService>();
+
+        var byLink = await metadata.SearchAsync(
+            "https://www.films.lk/kasi-Sinhala-film-9999.html", 1999, MetadataSource.FilmsLk);
+        var candidate = Assert.Single(byLink);
+        Assert.Equal(MetadataSource.FilmsLk, candidate.Source);
+        Assert.Equal(pagePath, candidate.Key);
+        Assert.Equal("Kasi", candidate.Title);
+        Assert.Equal(FilmsLkFilm.SinhalaTitle, candidate.OriginalTitle);
+        Assert.Equal(2025, candidate.Year);
+        Assert.Equal("https://posters.test/kasi.jpg", candidate.PosterUrl);
+        Assert.Equal("https://www.films.lk/kasi-Sinhala-film-9999.html", MetadataSources.GetCandidateUrl(candidate));
+        Assert.Equal(1, app.FilmsLk.MovieDetailCalls);
+        Assert.Equal(0, app.FilmsLk.SearchCalls);
+
+        var byPath = await metadata.SearchAsync(pagePath, null, MetadataSource.FilmsLk);
+        Assert.Single(byPath);
+        Assert.Equal(2, app.FilmsLk.MovieDetailCalls);
+        Assert.Equal(0, app.FilmsLk.SearchCalls);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => metadata.SearchAsync("https://www.films.lk/films.php", null, MetadataSource.FilmsLk));
+        Assert.Contains("films.lk", error.Message);
+        Assert.Equal(2, app.FilmsLk.MovieDetailCalls);
+    }
+
+    [Fact]
     public async Task Saving_Tmdb_Credential_Keeps_Omdb_Key_And_Vice_Versa()
     {
         using var temp = new TempDirectory();

@@ -97,6 +97,36 @@ public sealed class MovieMetadataService(
             throw new InvalidOperationException("Add a TMDB API key or read access token in Settings before searching TMDB.");
         }
 
+        // A TMDB movie ID or themoviedb.org movie link goes straight to that film.
+        if (TmdbReference.TryParseMovieId(trimmed, out var tmdbId))
+        {
+            try
+            {
+                var detail = await tmdb.GetByTmdbIdAsync(credential, tmdbId, ct).ConfigureAwait(false);
+                return
+                [
+                    new MovieCandidate(
+                        detail.ImdbId,
+                        detail.Title,
+                        detail.Released?.Year,
+                        detail.PosterUrl,
+                        MetadataSource.Tmdb,
+                        string.IsNullOrWhiteSpace(detail.TmdbId) ? tmdbId : detail.TmdbId,
+                        detail.OriginalTitle)
+                ];
+            }
+            catch (TmdbException ex) when (ex.Kind == TmdbErrorKind.NotFound)
+            {
+                return [];
+            }
+        }
+
+        if (LooksLikeWebReference(trimmed) || trimmed.Contains("themoviedb.org", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                "That link isn't a TMDB movie. Use a link like https://www.themoviedb.org/movie/550 or search by title.");
+        }
+
         IReadOnlyList<TmdbSearchItem> results;
         try
         {
@@ -115,6 +145,34 @@ public sealed class MovieMetadataService(
 
     private async Task<IReadOnlyList<MovieCandidate>> SearchFilmsLkAsync(string trimmed, CancellationToken ct)
     {
+        // A films.lk film page link goes straight to that film page.
+        if (FilmsLkReference.TryParsePagePath(trimmed, out var pagePath))
+        {
+            var detail = await filmsLkClient.GetMovieAsync(pagePath, ct).ConfigureAwait(false);
+            if (detail is null)
+            {
+                throw new InvalidOperationException("films.lk could not load that film page. Check the link and try again.");
+            }
+
+            return
+            [
+                new MovieCandidate(
+                    null,
+                    detail.Title,
+                    detail.Year,
+                    detail.PosterUrl,
+                    MetadataSource.FilmsLk,
+                    !string.IsNullOrWhiteSpace(detail.PagePath) ? detail.PagePath! : pagePath,
+                    detail.SinhalaTitle)
+            ];
+        }
+
+        if (LooksLikeWebReference(trimmed) || trimmed.Contains("films.lk", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                "That link isn't a films.lk film page. Use a link like https://www.films.lk/film-name.html or search by title.");
+        }
+
         var results = await filmsLkClient.SearchAsync(trimmed, ct).ConfigureAwait(false);
         return results
             .Where(r => !string.IsNullOrWhiteSpace(r.PagePath))
@@ -122,6 +180,12 @@ public sealed class MovieMetadataService(
             .Select(r => new MovieCandidate(null, r.Title, r.Year, r.PosterUrl, MetadataSource.FilmsLk, r.PagePath!, r.SinhalaTitle))
             .ToList();
     }
+
+    private static bool LooksLikeWebReference(string value) =>
+        value.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+        value.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+        value.StartsWith("//", StringComparison.Ordinal) ||
+        value.Contains("www.", StringComparison.OrdinalIgnoreCase);
 
     public Task<MetadataApplyResult> FetchAsync(Guid movieId, bool force, string? imdbIdOverride = null, CancellationToken ct = default)
     {
