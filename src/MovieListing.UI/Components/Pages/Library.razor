@@ -9,6 +9,7 @@
 @inject ISettingsService Settings
 @inject ILibraryJobService Jobs
 @inject LibraryViewState View
+@inject NavigationManager Navigation
 @inject IJSRuntime JS
 
 <PageTitle>@Heading · MovieListing</PageTitle>
@@ -284,7 +285,7 @@ else
         <div class="poster-grid @(_loading ? "is-refreshing" : string.Empty)" style="@PosterGridStyle" aria-busy="@(_loading ? "true" : "false")">
             @foreach (var movie in _result.Items)
             {
-                <MovieCard Movie="movie" @key="movie.Id" />
+                <MovieCard Movie="movie" DetailQuery="@DetailQuery" @key="movie.Id" />
             }
         </div>
 
@@ -313,6 +314,9 @@ else
 
 @code {
     [Parameter] public Guid? LibraryId { get; set; }
+
+    [SupplyParameterFromQuery(Name = "needsDecision")]
+    public bool? NeedsDecision { get; set; }
 
     private const string PosterSizeStorageKey = "movielisting.poster-size";
 
@@ -355,6 +359,8 @@ else
     private string Heading => _library?.Name ?? "All films";
 
     private string PosterGridStyle => $"--poster-size: {View.PosterSize.ToString(CultureInfo.InvariantCulture)}px";
+
+    private string DetailQuery => View.ConflictsOnly ? "?needsDecision=true" : string.Empty;
 
     private int _folderCount => LibraryId is null ? _libraries.Sum(l => l.FolderCount) : _folders.Count;
 
@@ -544,12 +550,37 @@ else
     protected override async Task OnParametersSetAsync()
     {
         if (_disposed) return;
-        if (_hasLoaded && _currentLibraryId == LibraryId) return;
+        if (_hasLoaded && _currentLibraryId == LibraryId)
+        {
+            var wantsDecisionFilter = NeedsDecision == true;
+            if (View.ConflictsOnly != wantsDecisionFilter)
+            {
+                View.ConflictsOnly = wantsDecisionFilter;
+                View.PageSize = LibraryViewState.DefaultPageSize;
+                await ReloadResultsAsync();
+            }
+            return;
+        }
 
         _currentLibraryId = LibraryId;
         _hasLoaded = true;
         View.ResetForScope(LibraryId);
+        View.ConflictsOnly = NeedsDecision == true;
         await LoadAllAsync(initial: true);
+    }
+
+    private void SyncDecisionQuery()
+    {
+        var relative = Navigation.ToBaseRelativePath(Navigation.Uri);
+        var cut = relative.IndexOfAny(['?', '#']);
+        var path = cut >= 0 ? relative[..cut] : relative;
+        var desired = View.ConflictsOnly ? $"{path}?needsDecision=true" : path;
+        if (string.Equals(relative, desired, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        Navigation.NavigateTo("/" + desired.TrimStart('/'), replace: true);
     }
 
     private async Task LoadAllAsync(bool initial = false)
@@ -763,12 +794,14 @@ else
         _drawerOpen = false;
         View.ClearFilters();
         await ReloadResultsAsync();
+        SyncDecisionQuery();
     }
 
     private async Task ClearAllFiltersAsync()
     {
         View.ClearFilters();
         await ReloadResultsAsync();
+        SyncDecisionQuery();
     }
 
     private async Task ClearConflictsAsync()
@@ -776,6 +809,7 @@ else
         View.ConflictsOnly = false;
         View.PageSize = LibraryViewState.DefaultPageSize;
         await ReloadResultsAsync();
+        SyncDecisionQuery();
     }
 
     private async Task ShowConflictsAsync()
@@ -783,6 +817,7 @@ else
         View.ConflictsOnly = true;
         View.PageSize = LibraryViewState.DefaultPageSize;
         await ReloadResultsAsync();
+        SyncDecisionQuery();
     }
 
     private async Task RemoveMinRatingAsync()

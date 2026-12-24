@@ -397,6 +397,9 @@ else
 @code {
     [Parameter] public Guid Id { get; set; }
 
+    [SupplyParameterFromQuery(Name = "needsDecision")]
+    public bool? NeedsDecision { get; set; }
+
     private Movie? _movie;
     private LibraryJobSnapshot _job = new();
     private bool _loading = true;
@@ -429,9 +432,22 @@ else
         }
     }
 
-    private string BackHref => _movie?.LibraryFolder is { } folder ? $"/libraries/{folder.LibraryId}" : "/";
+    private bool ReturnsToDecisionFilter => NeedsDecision == true;
 
-    private string BackLabel => _movie?.LibraryFolder?.Library?.Name ?? "All films";
+    private string DecisionQuery => ReturnsToDecisionFilter ? "?needsDecision=true" : string.Empty;
+
+    private string BackHref => _movie?.LibraryFolder is { } folder
+        ? $"/libraries/{folder.LibraryId}{DecisionQuery}"
+        : $"/{DecisionQuery}";
+
+    private string BackLabel
+    {
+        get
+        {
+            var name = _movie?.LibraryFolder?.Library?.Name ?? "All films";
+            return ReturnsToDecisionFilter ? $"{name} · Needs a file decision" : name;
+        }
+    }
 
     private string? PosterSrc => _movie is null || string.IsNullOrWhiteSpace(_movie.PosterFileName)
         ? null

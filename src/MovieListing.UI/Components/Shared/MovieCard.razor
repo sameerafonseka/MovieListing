@@ -1,7 +1,7 @@
 @inject IPosterUrlProvider PosterUrls
 
 <article class="movie-card @(Movie.State == MetadataState.Conflict ? "is-conflict" : string.Empty)">
-    <a class="movie-card__link" href="@($"/movies/{Movie.Id:D}")" aria-label="@BuildAriaLabel()">
+    <a class="movie-card__link" href="@($"/movies/{Movie.Id:D}{DetailQuery}")" aria-label="@BuildAriaLabel()">
         <div class="movie-card__poster">
             <PosterImage Src="@PosterSrc" Title="@DisplayTitle"
                          Note="@(Movie.State == MetadataState.NotFetched ? "Awaiting details" : "No poster yet")" />
@@ -43,6 +43,7 @@
 
 @code {
     [Parameter, EditorRequired] public Movie Movie { get; set; } = default!;
+    [Parameter] public string? DetailQuery { get; set; }
 
     private string DisplayTitle => MovieTitleFormatter.Format(Movie);
 
