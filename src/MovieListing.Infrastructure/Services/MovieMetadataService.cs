@@ -17,6 +17,7 @@ public sealed class MovieMetadataService(
     IFilmsLkPosterFinder filmsLkPosterFinder,
     IFilmsLkClient filmsLkClient,
     IImdbTitleFactsClient imdbTitleFacts,
+    IImdbTitleClient imdbTitleClient,
     IImdbParentsGuideClient parentsGuideClient,
     IMovieFileStore fileStore,
     ISettingsService settings,
@@ -61,7 +62,25 @@ public sealed class MovieMetadataService(
             }
             catch (OmdbException ex) when (ex.Kind == OmdbErrorKind.NotFound)
             {
-                return [];
+                // OMDb does not know every IMDb title (new or unreleased films in particular),
+                // so read whatever IMDb itself has for that ID.
+                var imdbTitle = await imdbTitleClient.GetTitleAsync(imdbId, ct).ConfigureAwait(false);
+                if (imdbTitle is null)
+                {
+                    return [];
+                }
+
+                return
+                [
+                    new MovieCandidate(
+                        imdbTitle.ImdbId,
+                        imdbTitle.Title,
+                        imdbTitle.Year,
+                        imdbTitle.PosterUrl,
+                        MetadataSource.Imdb,
+                        imdbTitle.ImdbId,
+                        imdbTitle.OriginalTitle)
+                ];
             }
         }
 
@@ -429,7 +448,7 @@ public sealed class MovieMetadataService(
                 parentsGuide = await FetchParentsGuideSafeAsync(metadata.ImdbId, ct).ConfigureAwait(false);
             }
         }
-        else
+        else if (targetSource == MetadataSource.FilmsLk)
         {
             FilmsLkMovie? detail;
             try
@@ -460,6 +479,41 @@ public sealed class MovieMetadataService(
             sourceIdForState = !string.IsNullOrWhiteSpace(detail.PagePath) ? detail.PagePath! : targetId;
             posterUrl = detail.PosterUrl;
             languageForPoster = detail.Language;
+        }
+        else
+        {
+            ImdbTitle? detail;
+            try
+            {
+                detail = await imdbTitleClient.GetTitleAsync(targetId, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "IMDb detail fetch failed for {MovieId} ({ImdbId}).", movie.Id, targetId);
+                detail = null;
+            }
+
+            if (detail is null)
+            {
+                return await FailAsync(
+                    db, movie, state,
+                    "IMDb could not load that title. Check the IMDb link and try again.",
+                    abortRemaining: false, ct).ConfigureAwait(false);
+            }
+
+            metadata = MapImdb(detail);
+            // IMDb has no release year for unreleased titles; keep the year read from the folder name.
+            metadata.Year ??= movie.Year;
+            ApplyNativeSinhalaTitle(movie, metadata);
+            sourceLabel = MetadataSources.ImdbName;
+            sourceIdForState = detail.ImdbId;
+            posterUrl = detail.PosterUrl;
+            languageForPoster = detail.Language;
+            parentsGuide = await FetchParentsGuideSafeAsync(detail.ImdbId, ct).ConfigureAwait(false);
         }
 
         // OMDb can return imdbRating "N/A" even when IMDb has a rating (for example "A Song for Imogene").
@@ -1121,6 +1175,27 @@ public sealed class MovieMetadataService(
             Language = film.Language,
             Country = film.Country,
             PosterUrl = film.PosterUrl
+        };
+    }
+
+    private static MovieMetadata MapImdb(ImdbTitle title)
+    {
+        return new MovieMetadata
+        {
+            Title = title.Title.Trim(),
+            OriginalTitle = title.OriginalTitle,
+            Year = title.Year,
+            RuntimeMinutes = title.RuntimeMinutes,
+            Genres = title.Genres.ToList(),
+            Director = title.Director,
+            Writers = title.Writers,
+            Actors = title.Actors,
+            Language = title.Language,
+            Country = title.Country,
+            ImdbId = title.ImdbId,
+            ImdbRating = title.Rating,
+            ImdbVotes = title.Votes,
+            PosterUrl = title.PosterUrl
         };
     }
 

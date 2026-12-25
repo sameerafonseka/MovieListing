@@ -228,7 +228,7 @@
                 case MetadataSource.FilmsLk:
                     return "Search films.lk by the English or Sinhala title, or paste a films.lk film page link. films.lk needs no API key.";
                 default:
-                    return "Search by film title, or paste an IMDb ID (tt…) or an IMDb title URL to jump straight to that film. The year is only used for title searches.";
+                    return "Search by film title, or paste an IMDb ID (tt…) or an IMDb title URL to jump straight to that film. The year is only used for title searches. If OMDb has no record for that IMDb link, the details available on IMDb are used instead.";
             }
         }
     }
@@ -245,6 +245,13 @@
         _query = Movie.Title;
         _yearText = Movie.Year?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
         _source = MetadataSources.FromStoredName(Movie.Source);
+        if (_source == MetadataSource.Imdb)
+        {
+            // The OMDb tab also handles direct IMDb links and falls back to IMDb when OMDb has no record.
+            _query = ImdbReference.GetTitleUrl(Movie.ImdbId ?? Movie.SourceId ?? string.Empty);
+            _source = MetadataSource.Omdb;
+        }
+
         await SearchAsync();
     }
 

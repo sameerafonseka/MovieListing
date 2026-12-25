@@ -8,6 +8,7 @@ public static class MetadataSources
     public const string OmdbName = "OMDb";
     public const string TmdbName = "TMDB";
     public const string FilmsLkName = "films.lk";
+    public const string ImdbName = "IMDb";
     public const string ExistingNfoName = "Existing NFO";
 
     public static MetadataSource FromStoredName(string? source)
@@ -28,6 +29,11 @@ public static class MetadataSources
             return MetadataSource.FilmsLk;
         }
 
+        if (value.Equals(ImdbName, StringComparison.OrdinalIgnoreCase))
+        {
+            return MetadataSource.Imdb;
+        }
+
         // Older manual OMDb matches were stored as "OMDb (manual match)".
         return MetadataSource.Omdb;
     }
@@ -36,6 +42,7 @@ public static class MetadataSources
     {
         MetadataSource.Tmdb => TmdbName,
         MetadataSource.FilmsLk => FilmsLkName,
+        MetadataSource.Imdb => ImdbName,
         _ => OmdbName
     };
 
@@ -47,6 +54,8 @@ public static class MetadataSources
                 return $"https://www.themoviedb.org/movie/{sourceId.Trim()}";
             case MetadataSource.FilmsLk when !string.IsNullOrWhiteSpace(sourceId):
                 return "https://www.films.lk/" + sourceId.Trim().TrimStart('/');
+            case MetadataSource.Imdb when !string.IsNullOrWhiteSpace(sourceId):
+                return ImdbReference.GetTitleUrl(sourceId);
             default:
                 return ImdbReference.GetTitleUrl(imdbId ?? string.Empty);
         }
@@ -57,6 +66,7 @@ public static class MetadataSources
         MetadataSource.Omdb => candidate.ImdbId ?? candidate.Key,
         MetadataSource.Tmdb => $"TMDB #{candidate.Key}",
         MetadataSource.FilmsLk => "Film page",
+        MetadataSource.Imdb => candidate.Key,
         _ => candidate.Key
     };
 
@@ -65,6 +75,7 @@ public static class MetadataSources
         MetadataSource.Omdb => ImdbReference.GetTitleUrl(candidate.ImdbId ?? string.Empty),
         MetadataSource.Tmdb => GetSourceUrl(MetadataSource.Tmdb, candidate.Key),
         MetadataSource.FilmsLk => GetSourceUrl(MetadataSource.FilmsLk, candidate.Key),
+        MetadataSource.Imdb => ImdbReference.GetTitleUrl(candidate.ImdbId ?? candidate.Key),
         _ => ImdbReference.GetTitleUrl(candidate.ImdbId ?? string.Empty)
     };
 

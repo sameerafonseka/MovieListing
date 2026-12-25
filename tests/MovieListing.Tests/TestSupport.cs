@@ -47,6 +47,7 @@ internal sealed class TestApp : IAsyncDisposable
         FakeTmdbClient tmdb,
         FakeFilmsLkPosterFinder filmsLk,
         FakeImdbTitleFactsClient imdb,
+        FakeImdbTitleClient imdbTitles,
         FakeImdbParentsGuideClient parentsGuide)
     {
         Services = services;
@@ -56,6 +57,7 @@ internal sealed class TestApp : IAsyncDisposable
         Tmdb = tmdb;
         FilmsLk = filmsLk;
         Imdb = imdb;
+        ImdbTitles = imdbTitles;
         ParentsGuide = parentsGuide;
     }
 
@@ -66,6 +68,7 @@ internal sealed class TestApp : IAsyncDisposable
     public FakeTmdbClient Tmdb { get; }
     public FakeFilmsLkPosterFinder FilmsLk { get; }
     public FakeImdbTitleFactsClient Imdb { get; }
+    public FakeImdbTitleClient ImdbTitles { get; }
     public FakeImdbParentsGuideClient ParentsGuide { get; }
 
     public static Task<TestApp> CreateAsync(TempDirectory temp) => CreateAsyncWithOmdbAsync(temp, new FakeOmdbClient());
@@ -94,6 +97,8 @@ internal sealed class TestApp : IAsyncDisposable
         services.AddSingleton<IFilmsLkClient>(fakeFilmsLk);
         var fakeImdbFacts = new FakeImdbTitleFactsClient();
         services.AddSingleton<IImdbTitleFactsClient>(fakeImdbFacts);
+        var fakeImdbTitles = new FakeImdbTitleClient();
+        services.AddSingleton<IImdbTitleClient>(fakeImdbTitles);
         var fakeParentsGuide = new FakeImdbParentsGuideClient();
         services.AddSingleton<IImdbParentsGuideClient>(fakeParentsGuide);
         services.AddSingleton(new PosterDownloader(new HttpClient(new StubPosterHandler())));
@@ -107,7 +112,7 @@ internal sealed class TestApp : IAsyncDisposable
             await settings.SaveOmdbApiKeyAsync("test-key");
         }
 
-        return new TestApp(provider, appData, library, fakeOmdb, fakeTmdb, fakeFilmsLk, fakeImdbFacts, fakeParentsGuide);
+        return new TestApp(provider, appData, library, fakeOmdb, fakeTmdb, fakeFilmsLk, fakeImdbFacts, fakeImdbTitles, fakeParentsGuide);
     }
 
     public static string CreateMovieFolder(string library, string folderName, string videoFileName, string? existingNfo = null, byte[]? existingPoster = null)
@@ -343,6 +348,18 @@ internal sealed class FakeImdbTitleFactsClient : IImdbTitleFactsClient
     {
         Queries.Add(imdbId);
         return Task.FromResult(Facts.TryGetValue(imdbId, out var facts) ? facts : null);
+    }
+}
+
+internal sealed class FakeImdbTitleClient : IImdbTitleClient
+{
+    public Dictionary<string, ImdbTitle> Titles { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<string> Queries { get; } = [];
+
+    public Task<ImdbTitle?> GetTitleAsync(string imdbId, CancellationToken ct = default)
+    {
+        Queries.Add(imdbId);
+        return Task.FromResult(Titles.TryGetValue(imdbId, out var title) ? title : null);
     }
 }
 

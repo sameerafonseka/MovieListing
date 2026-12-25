@@ -73,10 +73,11 @@ public enum FetchOutcome
     Skipped = 4
 }
 
-/// <summary>The metadata providers that can be searched from Fix match.</summary>
+/// <summary>The metadata providers that can be searched from Fix match or applied as a match.</summary>
 public enum MetadataSource
 {
     Omdb = 0,
     Tmdb = 1,
-    FilmsLk = 2
+    FilmsLk = 2,
+    Imdb = 3
 }

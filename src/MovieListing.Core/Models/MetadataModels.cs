@@ -81,6 +81,25 @@ public sealed class MovieMetadata
     public string? PosterUrl { get; set; }
 }
 
+/// <summary>The subset of IMDb title details MovieListing stores when OMDb has no record for the title.</summary>
+public sealed record ImdbTitle
+{
+    public string ImdbId { get; init; } = string.Empty;
+    public string Title { get; init; } = string.Empty;
+    public string? OriginalTitle { get; init; }
+    public int? Year { get; init; }
+    public int? RuntimeMinutes { get; init; }
+    public string? PosterUrl { get; init; }
+    public IReadOnlyList<string> Genres { get; init; } = [];
+    public string? Director { get; init; }
+    public string? Writers { get; init; }
+    public string? Actors { get; init; }
+    public string? Language { get; init; }
+    public string? Country { get; init; }
+    public double? Rating { get; init; }
+    public int? Votes { get; init; }
+}
+
 /// <summary>IMDb Parents Guide severities for the two categories MovieListing tracks.</summary>
 public sealed record ParentsGuideRatings(ContentSeverity SexNudity, ContentSeverity Violence);
 

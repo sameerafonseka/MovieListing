@@ -726,7 +726,7 @@ else
     private static (string Label, string Url)? GetSourceLink(Movie movie)
     {
         var source = MetadataSources.FromStoredName(movie.Source);
-        if (source == MetadataSource.Omdb || string.IsNullOrWhiteSpace(movie.SourceId))
+        if (source is MetadataSource.Omdb or MetadataSource.Imdb || string.IsNullOrWhiteSpace(movie.SourceId))
         {
             return null;
         }
