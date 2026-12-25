@@ -397,6 +397,9 @@ else
 @code {
     [Parameter] public Guid Id { get; set; }
 
+    [SupplyParameterFromQuery(Name = "needsAttention")]
+    public bool? NeedsAttention { get; set; }
+
     [SupplyParameterFromQuery(Name = "needsDecision")]
     public bool? NeedsDecision { get; set; }
 
@@ -432,20 +435,20 @@ else
         }
     }
 
-    private bool ReturnsToDecisionFilter => NeedsDecision == true;
+    private bool ReturnsToAttentionFilter => NeedsAttention == true || NeedsDecision == true;
 
-    private string DecisionQuery => ReturnsToDecisionFilter ? "?needsDecision=true" : string.Empty;
+    private string AttentionQuery => ReturnsToAttentionFilter ? "?needsAttention=true" : string.Empty;
 
     private string BackHref => _movie?.LibraryFolder is { } folder
-        ? $"/libraries/{folder.LibraryId}{DecisionQuery}"
-        : $"/{DecisionQuery}";
+        ? $"/libraries/{folder.LibraryId}{AttentionQuery}"
+        : $"/{AttentionQuery}";
 
     private string BackLabel
     {
         get
         {
             var name = _movie?.LibraryFolder?.Library?.Name ?? "All films";
-            return ReturnsToDecisionFilter ? $"{name} · Needs a file decision" : name;
+            return ReturnsToAttentionFilter ? $"{name} · Needs my attention" : name;
         }
     }
 

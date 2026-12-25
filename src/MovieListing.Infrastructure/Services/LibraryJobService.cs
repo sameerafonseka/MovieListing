@@ -113,10 +113,12 @@ public sealed class LibraryJobService(
                 }
                 else if (!request.ForceRefresh)
                 {
-                    // Include matched films whose IMDb Parents Guide has not been checked yet.
+                    // Include matched films whose IMDb Parents Guide has not been checked yet,
+                    // and films left as conflicts by an earlier scan so they can be backed up and refreshed.
                     query = query.Where(m =>
                         m.State == MetadataState.NotFetched ||
                         m.State == MetadataState.Failed ||
+                        m.State == MetadataState.Conflict ||
                         (m.State == MetadataState.Matched && m.ImdbId != null && m.ParentsGuideFetchedUtc == null));
                 }
 

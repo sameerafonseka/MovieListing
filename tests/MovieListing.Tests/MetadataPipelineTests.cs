@@ -1,4 +1,5 @@
 using System.Text;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using MovieListing.Core.Models;
 using MovieListing.Core.Services;
@@ -272,7 +273,7 @@ public class MetadataPipelineTests
     }
 
     [Fact]
-    public async Task Existing_Nfo_Is_Never_Overwritten_And_Can_Be_Kept_Or_Replaced_With_Backup()
+    public async Task Existing_Nfo_Is_Backed_Up_And_Replaced_Automatically()
     {
         using var temp = new TempDirectory();
         await using var app = await TestApp.CreateAsync(temp);
@@ -292,19 +293,51 @@ public class MetadataPipelineTests
         {
             var metadata = scope.ServiceProvider.GetRequiredService<IMovieMetadataService>();
             var fetch = await metadata.FetchAsync(movieId, force: true);
-            Assert.Equal(FetchOutcome.Conflict, fetch.Outcome);
-
-            var catalog = scope.ServiceProvider.GetRequiredService<IMovieCatalogService>();
-            var movie = await catalog.GetMovieAsync(movieId);
-            Assert.Equal(MetadataState.Conflict, movie!.State);
-            Assert.Equal(1, (await catalog.GetStatsAsync()).Conflicts);
-            await AssertFilterCount(catalog, new MovieQuery { ConflictsOnly = true }, 1);
+            Assert.Equal(FetchOutcome.Matched, fetch.Outcome);
+            Assert.NotNull(fetch.Notice);
+            Assert.Contains("backed up", fetch.Notice);
         }
 
-        // The OMDb fetch stopped before touching the existing file.
-        Assert.Equal(nfoBytes, await File.ReadAllBytesAsync(Path.Combine(folder, "movie.nfo")));
-        Assert.False(File.Exists(Path.Combine(folder, "poster.jpg")));
-        Assert.False(File.Exists(Path.Combine(folder, ".movievault", "movie.json")));
+        // The existing NFO was backed up before being replaced with OMDb data.
+        var expectedBackup = Path.Combine(folder, ".movievault", "backups");
+        var backupFiles = Directory.EnumerateFiles(expectedBackup, "movie.nfo", SearchOption.AllDirectories).ToList();
+        Assert.Single(backupFiles);
+        Assert.Equal(nfoBytes, await File.ReadAllBytesAsync(backupFiles[0]));
+
+        Assert.NotEqual(nfoBytes, await File.ReadAllBytesAsync(Path.Combine(folder, "movie.nfo")));
+        var newNfo = NfoDocument.ParseFile(Path.Combine(folder, "movie.nfo"));
+        Assert.Equal("New Director", newNfo!.Director);
+        Assert.Equal(7.2, newNfo.ImdbRating);
+        Assert.True(File.Exists(Path.Combine(folder, "poster.jpg")));
+
+        using (var scope = app.Services.CreateScope())
+        {
+            var catalog = scope.ServiceProvider.GetRequiredService<IMovieCatalogService>();
+            var movie = await catalog.GetMovieAsync(movieId);
+            Assert.Equal(MetadataState.Matched, movie!.State);
+            Assert.False(movie.NfoKeptExternal);
+            Assert.Equal("OMDb", movie.Source);
+            Assert.Equal("New Director", movie.Director);
+            Assert.Equal(0, (await catalog.GetStatsAsync()).Conflicts);
+        }
+    }
+
+    [Fact]
+    public async Task Existing_Nfo_Can_Be_Kept_With_Use_Existing()
+    {
+        using var temp = new TempDirectory();
+        await using var app = await TestApp.CreateAsync(temp);
+        var nfoBytes = Encoding.UTF8.GetBytes(SampleNfo.ExistingFilm);
+        var folder = TestApp.CreateMovieFolder(app.LibraryDirectory, "Existing Film (2024)", "Existing.Film.2024.mp4", existingNfo: SampleNfo.ExistingFilm);
+
+        await AddFolderAsync(app);
+        await ScanAsync(app);
+        Guid movieId;
+        using (var scope = app.Services.CreateScope())
+        {
+            var catalog = scope.ServiceProvider.GetRequiredService<IMovieCatalogService>();
+            movieId = (await catalog.SearchAsync(new MovieQuery())).Items.Single().Id;
+        }
 
         using (var scope = app.Services.CreateScope())
         {
@@ -339,37 +372,11 @@ public class MetadataPipelineTests
             Assert.Equal(7.4, (await catalog.GetStatsAsync()).AverageImdb);
             await AssertFilterCount(catalog, new MovieQuery { Genres = ["Mystery"] }, 1);
             await AssertFilterCount(catalog, new MovieQuery { ParentalRatings = [ParentalRating.PG13] }, 1);
-
-            // Explicitly replace the kept file: the old NFO must be backed up, then replaced.
-            var metadata = scope.ServiceProvider.GetRequiredService<IMovieMetadataService>();
-            var replaced = await metadata.ResolveConflictAsync(movieId, ConflictAction.BackupAndReplace);
-            Assert.Equal(FetchOutcome.Matched, replaced.Outcome);
-            Assert.Contains(".movievault", replaced.Notice);
-        }
-
-        Assert.NotEqual(nfoBytes, await File.ReadAllBytesAsync(Path.Combine(folder, "movie.nfo")));
-        var expectedBackup = Path.Combine(folder, ".movievault", "backups");
-        var backupFiles = Directory.EnumerateFiles(expectedBackup, "movie.nfo", SearchOption.AllDirectories).ToList();
-        Assert.Single(backupFiles);
-        Assert.Equal(nfoBytes, await File.ReadAllBytesAsync(backupFiles[0]));
-
-        var newNfo = NfoDocument.ParseFile(Path.Combine(folder, "movie.nfo"));
-        Assert.Equal("New Director", newNfo!.Director);
-        Assert.Equal(7.2, newNfo.ImdbRating);
-
-        using (var scope = app.Services.CreateScope())
-        {
-            var catalog = scope.ServiceProvider.GetRequiredService<IMovieCatalogService>();
-            var movie = await catalog.GetMovieAsync(movieId);
-            Assert.False(movie!.NfoKeptExternal);
-            Assert.Equal("OMDb", movie.Source);
-            Assert.Equal("New Director", movie.Director);
-            Assert.Equal(0, (await catalog.GetStatsAsync()).Conflicts);
         }
     }
 
     [Fact]
-    public async Task Existing_Poster_Can_Be_Backed_Up_And_Replaced()
+    public async Task Existing_Poster_Is_Backed_Up_And_Replaced_Automatically()
     {
         using var temp = new TempDirectory();
         await using var app = await TestApp.CreateAsync(temp);
@@ -389,13 +396,9 @@ public class MetadataPipelineTests
         {
             var metadata = scope.ServiceProvider.GetRequiredService<IMovieMetadataService>();
             var fetch = await metadata.FetchAsync(movieId, force: true);
-            Assert.Equal(FetchOutcome.Conflict, fetch.Outcome);
-            Assert.Equal(oldPoster, await File.ReadAllBytesAsync(Path.Combine(folder, "poster.jpg")));
-
-            var resolved = await metadata.ResolveConflictAsync(movieId, ConflictAction.BackupAndReplace);
-            Assert.Equal(FetchOutcome.Matched, resolved.Outcome);
-            Assert.NotNull(resolved.Notice);
-            Assert.Contains("backed up", resolved.Notice);
+            Assert.Equal(FetchOutcome.Matched, fetch.Outcome);
+            Assert.NotNull(fetch.Notice);
+            Assert.Contains("backed up", fetch.Notice);
         }
 
         Assert.Equal(StubPosterHandler.JpegBytes, await File.ReadAllBytesAsync(Path.Combine(folder, "poster.jpg")));
@@ -445,11 +448,9 @@ public class MetadataPipelineTests
         {
             var metadata = scope.ServiceProvider.GetRequiredService<IMovieMetadataService>();
             var fetch = await metadata.FetchAsync(movieId, force: true);
-            Assert.Equal(FetchOutcome.Conflict, fetch.Outcome);
-            Assert.Equal(edited, await File.ReadAllTextAsync(nfoPath));
-
-            var resolved = await metadata.ResolveConflictAsync(movieId, ConflictAction.BackupAndReplace);
-            Assert.Equal(FetchOutcome.Matched, resolved.Outcome);
+            Assert.Equal(FetchOutcome.Matched, fetch.Outcome);
+            Assert.NotNull(fetch.Notice);
+            Assert.Contains("backed up", fetch.Notice);
         }
 
         var backup = Assert.Single(Directory.EnumerateFiles(Path.Combine(folder, ".movievault", "backups"), "movie.nfo", SearchOption.AllDirectories));
@@ -595,6 +596,98 @@ public class MetadataPipelineTests
         using var scope = app.Services.CreateScope();
         var catalog = scope.ServiceProvider.GetRequiredService<IMovieCatalogService>();
         Assert.Equal(1, (await catalog.GetStatsAsync()).TotalMovies);
+    }
+
+    [Fact]
+    public async Task Job_Service_Auto_Replaces_Existing_Nfo_And_Resolves_Legacy_Conflicts()
+    {
+        using var temp = new TempDirectory();
+        await using var app = await TestApp.CreateAsync(temp);
+        var nfoBytes = Encoding.UTF8.GetBytes(SampleNfo.ExistingFilm);
+        var folder = TestApp.CreateMovieFolder(
+            app.LibraryDirectory, "Existing Film (2024)", "Existing.Film.2024.mp4", existingNfo: SampleNfo.ExistingFilm);
+        await AddFolderAsync(app);
+        await ScanAsync(app);
+
+        // Simulate a film left in the old needs-decision state by an earlier scan.
+        using (var scope = app.Services.CreateScope())
+        {
+            var dbFactory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<Infrastructure.Persistence.MovieListingDbContext>>();
+            await using var db = await dbFactory.CreateDbContextAsync();
+            var existingMovie = await db.Movies.SingleAsync();
+            existingMovie.State = MetadataState.Conflict;
+            existingMovie.ErrorMessage = "Existing movie.nfo found in this folder.";
+            await db.SaveChangesAsync();
+        }
+
+        var job = app.Services.GetRequiredService<ILibraryJobService>();
+        Assert.True(await job.StartAsync(new LibraryJobRequest { FetchMetadata = true }));
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (job.Current.IsRunning && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(40);
+        }
+
+        var summary = job.Current.Summary!;
+        Assert.Equal(JobPhase.Finished, job.Current.Phase);
+        Assert.Equal(1, summary.Matched);
+        Assert.Equal(0, summary.Conflicts);
+        Assert.True(File.Exists(Path.Combine(folder, "movie.nfo")));
+        var backupFile = Assert.Single(
+            Directory.EnumerateFiles(Path.Combine(folder, ".movievault", "backups"), "movie.nfo", SearchOption.AllDirectories));
+        Assert.Equal(nfoBytes, await File.ReadAllBytesAsync(backupFile));
+        Assert.Equal("New Director", NfoDocument.ParseFile(Path.Combine(folder, "movie.nfo"))!.Director);
+
+        using var verifyScope = app.Services.CreateScope();
+        var catalog = verifyScope.ServiceProvider.GetRequiredService<IMovieCatalogService>();
+        var movie = (await catalog.SearchAsync(new MovieQuery())).Items.Single();
+        Assert.Equal(MetadataState.Matched, movie.State);
+        Assert.Equal(0, (await catalog.GetStatsAsync()).Conflicts);
+    }
+
+    [Fact]
+    public async Task Needs_Attention_Filter_Includes_Unmatched_Films()
+    {
+        using var temp = new TempDirectory();
+        await using var app = await TestApp.CreateAsync(temp);
+        TestApp.CreateMovieFolder(app.LibraryDirectory, "Ballerina (2025)", "Ballerina.2025.mp4");
+        TestApp.CreateMovieFolder(app.LibraryDirectory, "Existing Film (2024)", "Existing.Film.2024.mp4");
+        TestApp.CreateMovieFolder(app.LibraryDirectory, "Poster Clash (2023)", "Poster.Clash.2023.mp4");
+        TestApp.CreateMovieFolder(app.LibraryDirectory, "Visal Adare (2024)", "Visal.Adare.2024.mp4");
+        await AddFolderAsync(app);
+
+        var job = app.Services.GetRequiredService<ILibraryJobService>();
+        Assert.True(await job.StartAsync(new LibraryJobRequest { FetchMetadata = true }));
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (job.Current.IsRunning && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(40);
+        }
+
+        Assert.Equal(4, job.Current.Summary!.Matched);
+
+        using (var scope = app.Services.CreateScope())
+        {
+            var dbFactory = scope.ServiceProvider.GetRequiredService<IDbContextFactory<Infrastructure.Persistence.MovieListingDbContext>>();
+            await using var db = await dbFactory.CreateDbContextAsync();
+            var movies = await db.Movies.OrderBy(m => m.Title).ToListAsync();
+            movies.Single(m => m.Title == "Existing Film").State = MetadataState.Failed;
+            movies.Single(m => m.Title == "Poster Clash").State = MetadataState.NeedsReview;
+            movies.Single(m => m.Title == "Visal Adare").State = MetadataState.NotFetched;
+            await db.SaveChangesAsync();
+        }
+
+        using (var scope = app.Services.CreateScope())
+        {
+            var catalog = scope.ServiceProvider.GetRequiredService<IMovieCatalogService>();
+            var attention = await catalog.SearchAsync(new MovieQuery { NeedsAttentionOnly = true });
+            Assert.Equal(3, attention.TotalCount);
+            Assert.Equal(
+                ["Existing Film", "Poster Clash", "Visal Adare"],
+                attention.Items.Select(m => m.Title).ToArray());
+            Assert.Equal(3, (await catalog.GetStatsAsync()).NeedsAttention);
+            Assert.Equal(4, (await catalog.SearchAsync(new MovieQuery())).TotalCount);
+        }
     }
 
     [Fact]

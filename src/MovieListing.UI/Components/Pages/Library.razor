@@ -128,13 +128,13 @@ else if (_hasFolders && _stats.TotalMovies == 0 && !_loading)
 }
 else
 {
-    @if (_stats.Conflicts > 0 && !View.ConflictsOnly)
+    @if (_stats.NeedsAttention > 0 && !View.NeedsAttentionOnly)
     {
-        <button type="button" class="conflict-banner" @onclick="ShowConflictsAsync">
+        <button type="button" class="conflict-banner" @onclick="ShowAttentionAsync">
             <span class="conflict-banner__icon"><Icon Name="alert" Size="20" /></span>
             <span class="conflict-banner__copy">
-                <strong>@_stats.Conflicts @(_stats.Conflicts == 1 ? "film needs" : "films need") a file decision.</strong>
-                <span>Existing movie.nfo or poster.jpg files were left untouched.</span>
+                <strong>@_stats.NeedsAttention @(_stats.NeedsAttention == 1 ? "film needs" : "films need") your attention.</strong>
+                <span>@AttentionSummary</span>
             </span>
             <span class="conflict-banner__action">Review <Icon Name="arrow-right" Size="16" /></span>
         </button>
@@ -178,10 +178,10 @@ else
     @if (HasActiveChips)
     {
         <div class="active-filters" aria-label="Active filters">
-            @if (View.ConflictsOnly)
+            @if (View.NeedsAttentionOnly)
             {
-                <button type="button" class="filter-chip filter-chip--alert" @onclick="ClearConflictsAsync" aria-label="Remove file decision filter">
-                    Needs a file decision <Icon Name="x" Size="14" />
+                <button type="button" class="filter-chip filter-chip--alert" @onclick="ClearAttentionAsync" aria-label="Remove needs attention filter">
+                    Needs my attention <Icon Name="x" Size="14" />
                 </button>
             }
             @if (View.MinImdbRating is { } minRating)
@@ -315,8 +315,13 @@ else
 @code {
     [Parameter] public Guid? LibraryId { get; set; }
 
+    [SupplyParameterFromQuery(Name = "needsAttention")]
+    public bool? NeedsAttention { get; set; }
+
     [SupplyParameterFromQuery(Name = "needsDecision")]
     public bool? NeedsDecision { get; set; }
+
+    private bool WantsAttentionFilter => NeedsAttention == true || NeedsDecision == true;
 
     private const string PosterSizeStorageKey = "movielisting.poster-size";
 
@@ -360,7 +365,7 @@ else
 
     private string PosterGridStyle => $"--poster-size: {View.PosterSize.ToString(CultureInfo.InvariantCulture)}px";
 
-    private string DetailQuery => View.ConflictsOnly ? "?needsDecision=true" : string.Empty;
+    private string DetailQuery => View.NeedsAttentionOnly ? "?needsAttention=true" : string.Empty;
 
     private int _folderCount => LibraryId is null ? _libraries.Sum(l => l.FolderCount) : _folders.Count;
 
@@ -413,7 +418,36 @@ else
         }
     }
 
-    private bool HasActiveChips => View.DrawerFilterCount > 0 || View.ConflictsOnly;
+    private bool HasActiveChips => View.DrawerFilterCount > 0 || View.NeedsAttentionOnly;
+
+    private string AttentionSummary
+    {
+        get
+        {
+            var parts = new List<string>();
+            if (_stats.Failed > 0)
+            {
+                parts.Add($"{_stats.Failed} couldn't be fetched");
+            }
+
+            if (_stats.NeedsReview > 0)
+            {
+                parts.Add($"{_stats.NeedsReview} {(_stats.NeedsReview == 1 ? "needs" : "need")} a match decision");
+            }
+
+            if (_stats.Conflicts > 0)
+            {
+                parts.Add($"{_stats.Conflicts} {(_stats.Conflicts == 1 ? "needs" : "need")} a file decision");
+            }
+
+            if (_stats.NotFetched > 0)
+            {
+                parts.Add($"{_stats.NotFetched} {(_stats.NotFetched == 1 ? "hasn't" : "haven't")} been fetched yet");
+            }
+
+            return string.Join(" · ", parts);
+        }
+    }
 
     private string YearChipLabel => (View.YearFrom, View.YearTo) switch
     {
@@ -552,10 +586,10 @@ else
         if (_disposed) return;
         if (_hasLoaded && _currentLibraryId == LibraryId)
         {
-            var wantsDecisionFilter = NeedsDecision == true;
-            if (View.ConflictsOnly != wantsDecisionFilter)
+            var wantsAttentionFilter = WantsAttentionFilter;
+            if (View.NeedsAttentionOnly != wantsAttentionFilter)
             {
-                View.ConflictsOnly = wantsDecisionFilter;
+                View.NeedsAttentionOnly = wantsAttentionFilter;
                 View.PageSize = LibraryViewState.DefaultPageSize;
                 await ReloadResultsAsync();
             }
@@ -565,16 +599,16 @@ else
         _currentLibraryId = LibraryId;
         _hasLoaded = true;
         View.ResetForScope(LibraryId);
-        View.ConflictsOnly = NeedsDecision == true;
+        View.NeedsAttentionOnly = WantsAttentionFilter;
         await LoadAllAsync(initial: true);
     }
 
-    private void SyncDecisionQuery()
+    private void SyncAttentionQuery()
     {
         var relative = Navigation.ToBaseRelativePath(Navigation.Uri);
         var cut = relative.IndexOfAny(['?', '#']);
         var path = cut >= 0 ? relative[..cut] : relative;
-        var desired = View.ConflictsOnly ? $"{path}?needsDecision=true" : path;
+        var desired = View.NeedsAttentionOnly ? $"{path}?needsAttention=true" : path;
         if (string.Equals(relative, desired, StringComparison.Ordinal))
         {
             return;
@@ -794,30 +828,30 @@ else
         _drawerOpen = false;
         View.ClearFilters();
         await ReloadResultsAsync();
-        SyncDecisionQuery();
+        SyncAttentionQuery();
     }
 
     private async Task ClearAllFiltersAsync()
     {
         View.ClearFilters();
         await ReloadResultsAsync();
-        SyncDecisionQuery();
+        SyncAttentionQuery();
     }
 
-    private async Task ClearConflictsAsync()
+    private async Task ClearAttentionAsync()
     {
-        View.ConflictsOnly = false;
+        View.NeedsAttentionOnly = false;
         View.PageSize = LibraryViewState.DefaultPageSize;
         await ReloadResultsAsync();
-        SyncDecisionQuery();
+        SyncAttentionQuery();
     }
 
-    private async Task ShowConflictsAsync()
+    private async Task ShowAttentionAsync()
     {
-        View.ConflictsOnly = true;
+        View.NeedsAttentionOnly = true;
         View.PageSize = LibraryViewState.DefaultPageSize;
         await ReloadResultsAsync();
-        SyncDecisionQuery();
+        SyncAttentionQuery();
     }
 
     private async Task RemoveMinRatingAsync()

@@ -13,7 +13,7 @@ public sealed record MovieQuery
     public int? YearFrom { get; init; }
     public int? YearTo { get; init; }
     public int? MaxRuntimeMinutes { get; init; }
-    public bool ConflictsOnly { get; init; }
+    public bool NeedsAttentionOnly { get; init; }
     public MovieSort Sort { get; init; } = MovieSort.Title;
     public int Skip { get; init; }
     public int Take { get; init; } = 60;
@@ -36,6 +36,7 @@ public sealed record LibraryStats
     public int NeedsReview { get; init; }
     public int Failed { get; init; }
     public int Conflicts { get; init; }
+    public int NeedsAttention => TotalMovies - Matched;
     public int FolderCount { get; init; }
     public double? AverageImdb { get; init; }
     public DateTime? LastScanUtc { get; init; }

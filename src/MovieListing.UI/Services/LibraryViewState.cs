@@ -25,7 +25,7 @@ public sealed class LibraryViewState
     public int? YearFrom { get; set; }
     public int? YearTo { get; set; }
     public int? MaxRuntimeMinutes { get; set; }
-    public bool ConflictsOnly { get; set; }
+    public bool NeedsAttentionOnly { get; set; }
     public MovieSort Sort { get; set; } = MovieSort.Title;
 
     public int PageSize { get; set; } = DefaultPageSize;
@@ -41,7 +41,7 @@ public sealed class LibraryViewState
         (MaxRuntimeMinutes.HasValue ? 1 : 0);
 
     public bool HasAnyFilter =>
-        DrawerFilterCount > 0 || ConflictsOnly || !string.IsNullOrWhiteSpace(Search);
+        DrawerFilterCount > 0 || NeedsAttentionOnly || !string.IsNullOrWhiteSpace(Search);
 
     public MovieQuery BuildQuery()
     {
@@ -58,7 +58,7 @@ public sealed class LibraryViewState
             YearFrom = YearFrom,
             YearTo = YearTo,
             MaxRuntimeMinutes = MaxRuntimeMinutes,
-            ConflictsOnly = ConflictsOnly,
+            NeedsAttentionOnly = NeedsAttentionOnly,
             Sort = Sort,
             Take = PageSize
         };
@@ -82,7 +82,7 @@ public sealed class LibraryViewState
         YearFrom = null;
         YearTo = null;
         MaxRuntimeMinutes = null;
-        ConflictsOnly = false;
+        NeedsAttentionOnly = false;
         PageSize = DefaultPageSize;
     }
 }

@@ -92,9 +92,9 @@ public sealed class MovieCatalogService(IDbContextFactory<MovieListingDbContext>
             filtered = filtered.Where(m => m.RuntimeMinutes != null && m.RuntimeMinutes <= maxRuntime);
         }
 
-        if (query.ConflictsOnly)
+        if (query.NeedsAttentionOnly)
         {
-            filtered = filtered.Where(m => m.State == MetadataState.Conflict);
+            filtered = filtered.Where(m => m.State != MetadataState.Matched);
         }
 
         if (query.Genres.Count > 0)

@@ -241,47 +241,28 @@ public sealed class MovieMetadataService(
         var state = fileStore.ReadState(movie.FolderPath);
         SyncStateWithDisk(movie, state);
 
-        if (movie.State == MetadataState.Conflict && !force && !manual)
-        {
-            return MetadataApplyResult.Conflict(movie.ErrorMessage ?? "Existing files in this folder need a decision.");
-        }
-
         string? backupNotice = null;
         var hasUnownedFileConflict = fileStore.HasUnownedFileConflict(
             movie.FolderPath, state, ignoreKeptFlags: manual, out var conflictingFiles);
         if (hasUnownedFileConflict)
         {
-            if (manual)
+            if (manual && !replaceExistingFiles)
             {
-                if (!replaceExistingFiles)
-                {
-                    return MetadataApplyResult.Conflict(
-                        $"This folder already has {conflictingFiles}. Confirm to back up the existing files before replacing them.",
-                        SplitConflictFiles(conflictingFiles));
-                }
-
-                try
-                {
-                    var backupDirectory = fileStore.BackupConflictingFiles(movie.FolderPath, state);
-                    fileStore.SaveState(movie.FolderPath, state);
-                    backupNotice = $"Existing files were backed up to {Path.GetRelativePath(movie.FolderPath, backupDirectory)}.";
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    logger.LogWarning(ex, "Could not back up existing metadata files for {MovieId}.", movie.Id);
-                    return MetadataApplyResult.Failed("The existing files could not be backed up. Check that the film folder is writable and try again.");
-                }
+                return MetadataApplyResult.Conflict(
+                    $"This folder already has {conflictingFiles}. Confirm to back up the existing files before replacing them.",
+                    SplitConflictFiles(conflictingFiles));
             }
-            else
+
+            try
             {
-                movie.State = MetadataState.Conflict;
-                movie.ErrorMessage = $"Existing {conflictingFiles} found in this folder.";
-                movie.CandidatesJson = null;
-                movie.NoticeMessage = null;
-                movie.NfoKeptExternal = state.NfoKeptExternal;
-                movie.PosterKeptExternal = state.PosterKeptExternal;
-                await db.SaveChangesAsync(ct).ConfigureAwait(false);
-                return MetadataApplyResult.Conflict(movie.ErrorMessage);
+                var backupDirectory = fileStore.BackupConflictingFiles(movie.FolderPath, state);
+                fileStore.SaveState(movie.FolderPath, state);
+                backupNotice = $"Existing files were backed up to {Path.GetRelativePath(movie.FolderPath, backupDirectory)}.";
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.LogWarning(ex, "Could not back up existing metadata files for {MovieId}.", movie.Id);
+                return MetadataApplyResult.Failed("The existing files could not be backed up. Check that the film folder is writable and try again.");
             }
         }
 

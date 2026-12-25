@@ -14,7 +14,7 @@ A local-only film catalog for Windows, built with Blazor Server and .NET 10. Poi
 - Review uncertain matches instead of silently attaching the wrong film. **Fix match** searches OMDb, TMDB (with an optional API key or read access token) or films.lk (no key needed), accepts a film title, a bare IMDb ID or IMDb title URL, a TMDB movie ID or themoviedb.org movie link, or a films.lk film page link, shows posters, and links every result to its source page. This lets Sinhala films that are missing from IMDb/OMDb still be matched through TMDB or films.lk. OMDb short search records that omit a poster are checked against the full title record to fill in the artwork when available.
 - Matches from TMDB or films.lk save their provider ID in `.movievault/movie.json` (TMDB also writes a standard `tmdb` unique ID into `movie.nfo`), so **Refresh details** keeps using the same source instead of searching OMDb again.
 - If a poster URL is missing or returns an error such as 404, MovieListing retries with the film's primary IMDb image (when it has an IMDb ID), then falls back to films.lk for Sinhala films. films.lk posters are saved without their white films.lk footer strip. A missing IMDb rating/vote count is also filled from IMDb when OMDb returns `N/A`; refresh an already-saved film to backfill it.
-- Existing `movie.nfo` or `poster.jpg` files are never overwritten silently. Choose **Use existing files** or **Back up & fetch from OMDb**; backups go to `.movievault/backups/<timestamp>/`.
+- Existing `movie.nfo` or `poster.jpg` files are backed up to `.movievault/backups/<timestamp>/` before being replaced during a fetch, so nothing is deleted. Films from an earlier version still marked **Needs a file decision** are picked up on the next **Scan & fetch info**. Choosing **Use existing files** keeps the pre-existing files instead.
 - Refresh or re-fetch individual films from the detail page.
 
 ## Requirements
@@ -80,11 +80,10 @@ The files written to each film folder are deliberately standard:
 
 MovieListing handles existing files safely:
 
-- It only replaces files it wrote itself and that still match the recorded SHA-256 hash.
-- A pre-existing `movie.nfo` or `poster.jpg` causes a **Needs a file decision** state before an OMDb fetch.
-- **Back up & fetch from OMDb** moves those files to `.movievault/backups/<timestamp>/` first. Nothing is deleted.
-- **Use existing files** keeps them untouched, imports what the existing NFO contains, and fetches a poster if one is missing.
-- Editing an owned file outside MovieListing makes it user-owned again, so the next refresh asks before replacing it.
+- It only replaces files it wrote itself and still match the recorded SHA-256 hash.
+- A pre-existing `movie.nfo` or `poster.jpg` is moved to `.movievault/backups/<timestamp>/` automatically before it is replaced. Nothing is deleted.
+- If an owned file is edited outside MovieListing, the next refresh backs up that edited copy before replacing it.
+- **Use existing files** (on the film page) keeps pre-existing files untouched and imports what the existing NFO contains instead.
 
 One film per folder is required. Category folders such as `D:\Films\Action` are just part of the path; genres come from OMDb, not folder names.
 
