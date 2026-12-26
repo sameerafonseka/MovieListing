@@ -43,6 +43,7 @@ public interface IMovieCatalogService
 {
     Task<MovieListResult> SearchAsync(MovieQuery query, CancellationToken ct = default);
     Task<Movie?> GetMovieAsync(Guid id, CancellationToken ct = default);
+    Task<bool> RemoveMovieAsync(Guid id, CancellationToken ct = default);
     Task<LibraryStats> GetStatsAsync(Guid? libraryId = null, CancellationToken ct = default);
     Task<IReadOnlyList<string>> GetGenresAsync(Guid? libraryId = null, CancellationToken ct = default);
 }

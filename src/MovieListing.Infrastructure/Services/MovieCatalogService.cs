@@ -6,7 +6,9 @@ using MovieListing.Infrastructure.Persistence;
 
 namespace MovieListing.Infrastructure.Services;
 
-public sealed class MovieCatalogService(IDbContextFactory<MovieListingDbContext> dbFactory) : IMovieCatalogService
+public sealed class MovieCatalogService(
+    IDbContextFactory<MovieListingDbContext> dbFactory,
+    ILibraryChangeNotifier notifier) : IMovieCatalogService
 {
     public async Task<MovieListResult> SearchAsync(MovieQuery query, CancellationToken ct = default)
     {
@@ -141,6 +143,31 @@ public sealed class MovieCatalogService(IDbContextFactory<MovieListingDbContext>
             .ThenInclude(f => f!.Library)
             .FirstOrDefaultAsync(m => m.Id == id, ct)
             .ConfigureAwait(false);
+    }
+
+    public async Task<bool> RemoveMovieAsync(Guid id, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var folderPath = await db.Movies.AsNoTracking()
+            .Where(m => m.Id == id)
+            .Select(m => m.FolderPath)
+            .FirstOrDefaultAsync(ct)
+            .ConfigureAwait(false);
+        if (folderPath is null)
+        {
+            return false;
+        }
+
+        // The same film folder can be indexed in several libraries, so remove every row for it.
+        // Only the catalog rows change; the video, NFO, poster and backup files stay untouched.
+        var rows = await db.Movies
+            .Where(m => m.FolderPath == folderPath)
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+        db.Movies.RemoveRange(rows);
+        await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        notifier.Notify();
+        return true;
     }
 
     public async Task<LibraryStats> GetStatsAsync(Guid? libraryId = null, CancellationToken ct = default)

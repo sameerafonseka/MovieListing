@@ -5,6 +5,7 @@
 @inject ILibraryJobService Jobs
 @inject IFileSystemService FileSystem
 @inject IPosterUrlProvider PosterUrls
+@inject NavigationManager Navigation
 
 <PageTitle>@(_movie is null ? "Film" : MovieTitleFormatter.Format(_movie)) · MovieListing</PageTitle>
 
@@ -155,6 +156,9 @@ else
                 }
                 <button type="button" class="btn btn--ghost" @onclick="OpenFolderAsync" disabled="@busy">
                     <Icon Name="folder-open" Size="17" /> Open folder
+                </button>
+                <button type="button" class="btn btn--ghost detail-remove-btn" @onclick="() => _removeOpen = true" disabled="@busy">
+                    <Icon Name="trash" Size="17" /> Remove from library
                 </button>
             </div>
 
@@ -376,6 +380,14 @@ else
         <MatchDialog Movie="movie" IsBlocked="@(_job.IsRunning)" OnClose="() => _fixOpen = false" OnApplied="HandleMatchAppliedAsync" />
     }
 
+    @if (_removeOpen)
+    {
+        <ConfirmDialog Title="Remove this film from MovieListing?"
+                       Body="@($"'{displayTitle}' is removed from MovieListing's index in every library. Its folder, video, movie.nfo, poster and backups stay on your disk. The next library scan will find it again.")"
+                       ConfirmLabel="@(_removeBusy ? "Removing…" : "Remove from library")"
+                       Danger="true" IsBusy="_removeBusy" OnConfirm="ConfirmRemoveAsync" OnCancel="() => _removeOpen = false" />
+    }
+
     @if (_replaceOpen)
     {
         <ConfirmDialog Title="Replace the existing metadata?"
@@ -403,11 +415,18 @@ else
     [SupplyParameterFromQuery(Name = "needsDecision")]
     public bool? NeedsDecision { get; set; }
 
+    [SupplyParameterFromQuery(Name = "from")]
+    public string? From { get; set; }
+
+    private bool FromAllFilms => string.Equals(From, "all", StringComparison.OrdinalIgnoreCase);
+
     private Movie? _movie;
     private LibraryJobSnapshot _job = new();
     private bool _loading = true;
     private bool _notFound;
     private bool _fixOpen;
+    private bool _removeOpen;
+    private bool _removeBusy;
     private bool _replaceOpen;
     private bool _replaceBusy;
     private bool _conflictBusy;
@@ -422,7 +441,7 @@ else
     private bool _disposed;
 
     private bool IsBusy =>
-        _job.IsRunning || _replaceBusy || _conflictBusy || _candidateReplaceBusy || _applyingImdbId is not null;
+        _job.IsRunning || _removeBusy || _replaceBusy || _conflictBusy || _candidateReplaceBusy || _applyingImdbId is not null;
 
     private string CandidateConflictBody
     {
@@ -439,15 +458,19 @@ else
 
     private string AttentionQuery => ReturnsToAttentionFilter ? "?needsAttention=true" : string.Empty;
 
-    private string BackHref => _movie?.LibraryFolder is { } folder
-        ? $"/libraries/{folder.LibraryId}{AttentionQuery}"
-        : $"/{AttentionQuery}";
+    private string BackHref => FromAllFilms
+        ? $"/{AttentionQuery}"
+        : _movie?.LibraryFolder is { } folder
+            ? $"/libraries/{folder.LibraryId}{AttentionQuery}"
+            : $"/{AttentionQuery}";
 
     private string BackLabel
     {
         get
         {
-            var name = _movie?.LibraryFolder?.Library?.Name ?? "All films";
+            var name = FromAllFilms
+                ? "All films"
+                : _movie?.LibraryFolder?.Library?.Name ?? "All films";
             return ReturnsToAttentionFilter ? $"{name} · Needs my attention" : name;
         }
     }
@@ -472,6 +495,7 @@ else
         _message = null;
         _error = null;
         _fixOpen = false;
+        _removeOpen = false;
         _replaceOpen = false;
         _candidateConflict = null;
         _candidateConflictFiles = [];
@@ -712,6 +736,36 @@ else
         if (!opened)
         {
             _error = "Explorer could not open this folder. Check that it still exists.";
+        }
+    }
+
+    private async Task ConfirmRemoveAsync()
+    {
+        if (_movie is null || _removeBusy) return;
+
+        _removeBusy = true;
+        _error = null;
+        var backHref = BackHref;
+        try
+        {
+            var removed = await Catalog.RemoveMovieAsync(_movie.Id);
+            _removeOpen = false;
+            if (removed)
+            {
+                Navigation.NavigateTo(backHref);
+            }
+            else
+            {
+                await LoadMovieAsync();
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = "The film could not be removed from MovieListing. " + ex.Message;
+        }
+        finally
+        {
+            _removeBusy = false;
         }
     }
 

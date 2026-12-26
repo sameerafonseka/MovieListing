@@ -27,3 +27,20 @@ export function disconnect(id) {
         observers.delete(id);
     }
 }
+
+export function getScrollY() {
+    return window.scrollY || document.documentElement.scrollTop || 0;
+}
+
+export function scrollToY(y) {
+    const target = Math.max(0, Number(y) || 0);
+    return new Promise(resolve => {
+        requestAnimationFrame(() => {
+            window.scrollTo(0, target);
+            requestAnimationFrame(() => {
+                window.scrollTo(0, target);
+                resolve();
+            });
+        });
+    });
+}

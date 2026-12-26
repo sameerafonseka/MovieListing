@@ -30,6 +30,11 @@ public sealed class LibraryViewState
 
     public int PageSize { get; set; } = DefaultPageSize;
 
+    /// <summary>The window scroll offset saved when the user leaves the library page.</summary>
+    public double ScrollY { get; set; }
+
+    private bool _scopeInitialized;
+
     public int DrawerFilterCount =>
         (MinImdbRating.HasValue ? 1 : 0) +
         ParentalRatings.Count +
@@ -64,10 +69,23 @@ public sealed class LibraryViewState
         };
     }
 
-    public void ResetForScope(Guid? libraryId)
+    /// <summary>
+    /// Selects the current library scope and clears filters only when the scope actually changes.
+    /// Returns false when returning to the same library (for example from a film detail page),
+    /// so its filters, loaded pages and scroll offset can be restored.
+    /// </summary>
+    public bool EnsureScope(Guid? libraryId)
     {
+        if (_scopeInitialized && LibraryId == libraryId)
+        {
+            return false;
+        }
+
+        _scopeInitialized = true;
         LibraryId = libraryId;
         ClearFilters();
+        ScrollY = 0;
+        return true;
     }
 
     public void ClearFilters()

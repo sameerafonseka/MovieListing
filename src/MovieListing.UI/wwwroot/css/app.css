@@ -2716,6 +2716,12 @@ h1:focus {
     margin-top: 27px;
 }
 
+.detail-remove-btn:hover:not(:disabled) {
+    border-color: var(--coral);
+    color: var(--coral);
+    background: rgba(255, 122, 98, .08);
+}
+
 .detail-notice {
     margin-top: 20px;
     margin-bottom: 0;

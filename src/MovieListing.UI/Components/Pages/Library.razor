@@ -360,12 +360,30 @@ else
     private DotNetObjectReference<Library>? _dotNetRef;
     private readonly string _scrollObserverId = $"library-scroll-{Guid.NewGuid():N}";
     private bool _scrollObserverAttached;
+    private double? _pendingScrollY;
 
     private string Heading => _library?.Name ?? "All films";
 
     private string PosterGridStyle => $"--poster-size: {View.PosterSize.ToString(CultureInfo.InvariantCulture)}px";
 
-    private string DetailQuery => View.NeedsAttentionOnly ? "?needsAttention=true" : string.Empty;
+    private string DetailQuery
+    {
+        get
+        {
+            var parts = new List<string>();
+            if (View.NeedsAttentionOnly)
+            {
+                parts.Add("needsAttention=true");
+            }
+
+            if (LibraryId is null)
+            {
+                parts.Add("from=all");
+            }
+
+            return parts.Count == 0 ? string.Empty : "?" + string.Join("&", parts);
+        }
+    }
 
     private int _folderCount => LibraryId is null ? _libraries.Sum(l => l.FolderCount) : _folders.Count;
 
@@ -501,6 +519,26 @@ else
             }
         }
 
+        if (_pendingScrollY is { } scrollY)
+        {
+            _pendingScrollY = null;
+            if (scrollY > 0 && !_loading && _result is not null)
+            {
+                try
+                {
+                    var scrollModule = await EnsureScrollModuleAsync();
+                    if (scrollModule is not null)
+                    {
+                        await scrollModule.InvokeVoidAsync("scrollToY", scrollY);
+                    }
+                }
+                catch (Exception)
+                {
+                    // Restoring the scroll offset is progressive enhancement.
+                }
+            }
+        }
+
         await SyncInfiniteScrollAsync();
     }
 
@@ -521,10 +559,9 @@ else
                 return;
             }
 
-            _infiniteScrollModule ??= await JS.InvokeAsync<IJSObjectReference>(
-                "import", "./_content/MovieListing.UI/js/infinite-scroll.js");
+            var scrollModule = await EnsureScrollModuleAsync();
             _dotNetRef ??= DotNetObjectReference.Create(this);
-            await _infiniteScrollModule.InvokeVoidAsync(
+            await scrollModule!.InvokeVoidAsync(
                 "observe", _scrollObserverId, _loadMoreSentinel, _dotNetRef);
             _scrollObserverAttached = true;
         }
@@ -532,6 +569,26 @@ else
         {
             // Infinite scrolling is progressive enhancement; the grid still works if JS is unavailable.
         }
+    }
+
+    private async Task<IJSObjectReference?> EnsureScrollModuleAsync()
+    {
+        if (_infiniteScrollModule is not null)
+        {
+            return _infiniteScrollModule;
+        }
+
+        try
+        {
+            _infiniteScrollModule = await JS.InvokeAsync<IJSObjectReference>(
+                "import", "./_content/MovieListing.UI/js/infinite-scroll.js");
+        }
+        catch (Exception)
+        {
+            // The scroll helpers are optional when JS interop is unavailable.
+        }
+
+        return _infiniteScrollModule;
     }
 
     private async Task DetachInfiniteScrollAsync()
@@ -596,10 +653,27 @@ else
             return;
         }
 
+        var scopeChanged = View.EnsureScope(LibraryId);
         _currentLibraryId = LibraryId;
         _hasLoaded = true;
-        View.ResetForScope(LibraryId);
-        View.NeedsAttentionOnly = WantsAttentionFilter;
+        var wantsAttention = WantsAttentionFilter;
+        if (View.NeedsAttentionOnly != wantsAttention)
+        {
+            View.NeedsAttentionOnly = wantsAttention;
+            View.PageSize = LibraryViewState.DefaultPageSize;
+            _pendingScrollY = null;
+        }
+        else if (!scopeChanged)
+        {
+            // Returning to the same library (for example after removing a film or pressing Back):
+            // keep the filters, the loaded pages and restore the scroll position after rendering.
+            _pendingScrollY = View.ScrollY;
+        }
+        else
+        {
+            _pendingScrollY = null;
+        }
+
         await LoadAllAsync(initial: true);
     }
 
@@ -962,6 +1036,7 @@ else
             var total = next.Items.Count == 0 && merged.Count < next.TotalCount
                 ? merged.Count
                 : next.TotalCount;
+            View.PageSize = merged.Count;
             _result = next with { Items = merged, Skip = 0, TotalCount = total };
         }
         catch (Exception ex)
@@ -1002,6 +1077,22 @@ else
         Jobs.Changed -= OnJobChanged;
         _searchCts?.Cancel();
         _searchCts?.Dispose();
+
+        if (_result is not null)
+        {
+            try
+            {
+                var scrollModule = await EnsureScrollModuleAsync();
+                if (scrollModule is not null)
+                {
+                    View.ScrollY = await scrollModule.InvokeAsync<double>("getScrollY");
+                }
+            }
+            catch (Exception)
+            {
+                // The circuit may already be gone while the page is closing.
+            }
+        }
 
         if (_infiniteScrollModule is not null)
         {
