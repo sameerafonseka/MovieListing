@@ -77,3 +77,19 @@ public sealed class MovieGenre
     public string Name { get; set; } = string.Empty;
     public Movie? Movie { get; set; }
 }
+
+public sealed class Playlist
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string Name { get; set; } = string.Empty;
+    public DateTime CreatedUtc { get; set; }
+    public List<PlaylistItem> Items { get; set; } = [];
+}
+
+/// <summary>Membership is stored by film folder path so the same film is listed once even when indexed in several libraries.</summary>
+public sealed class PlaylistItem
+{
+    public Guid PlaylistId { get; set; }
+    public string FolderPath { get; set; } = string.Empty;
+    public Playlist? Playlist { get; set; }
+}

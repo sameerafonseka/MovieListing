@@ -3,6 +3,7 @@ namespace MovieListing.Core.Models;
 public sealed record MovieQuery
 {
     public Guid? LibraryId { get; init; }
+    public Guid? PlaylistId { get; init; }
     public string? Search { get; init; }
     public double? MinImdbRating { get; init; }
     public IReadOnlyList<ParentalRating> ParentalRatings { get; init; } = [];
@@ -49,6 +50,14 @@ public sealed record LibrarySummary
     public int FolderCount { get; init; }
     public int MovieCount { get; init; }
     public DateTime? LastScanUtc { get; init; }
+}
+
+public sealed record PlaylistSummary
+{
+    public Guid Id { get; init; }
+    public string Name { get; init; } = string.Empty;
+    public int MovieCount { get; init; }
+    public DateTime CreatedUtc { get; init; }
 }
 
 public sealed record OmdbKeyState(bool HasKey, string? MaskedKey);

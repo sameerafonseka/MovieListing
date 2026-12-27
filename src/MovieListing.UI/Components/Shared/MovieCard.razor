@@ -39,11 +39,20 @@
             </p>
         </div>
     </a>
+    @if (OnRemove.HasDelegate)
+    {
+        <button type="button" class="icon-btn icon-btn--small icon-btn--danger movie-card__remove"
+                title="Remove from playlist" aria-label="@($"Remove {DisplayTitle} from playlist")"
+                @onclick="() => OnRemove.InvokeAsync(Movie)">
+            <Icon Name="x" Size="15" />
+        </button>
+    }
 </article>
 
 @code {
     [Parameter, EditorRequired] public Movie Movie { get; set; } = default!;
     [Parameter] public string? DetailQuery { get; set; }
+    [Parameter] public EventCallback<Movie> OnRemove { get; set; }
 
     private string DisplayTitle => MovieTitleFormatter.Format(Movie);
 

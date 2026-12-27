@@ -1,0 +1,249 @@
+@inject IPlaylistService Playlists
+
+<div class="modal-layer" role="presentation" @onkeydown="OnKeyDown">
+    <div class="modal-backdrop" @onclick="Close"></div>
+    <section class="modal-card modal-card--narrow playlist-picker" role="dialog" aria-modal="true" aria-labelledby="@_titleId">
+        <button type="button" class="icon-btn modal-card__close" aria-label="Close add to playlist" @onclick="Close" disabled="@IsBusy">
+            <Icon Name="x" />
+        </button>
+        <span class="modal-card__icon playlist-picker__icon"><Icon Name="playlist" Size="22" /></span>
+        <h2 id="@_titleId" class="modal-card__title">Add to playlist</h2>
+        <p class="modal-card__body">
+            Choose one or more playlists for <strong>@MovieTitleFormatter.Format(Movie)</strong>. Selecting a playlist again removes the film from it.
+        </p>
+
+        @if (!string.IsNullOrWhiteSpace(_error))
+        {
+            <p class="inline-alert inline-alert--error playlist-picker__alert" role="alert"><Icon Name="alert" />@_error</p>
+        }
+
+        @if (_loading)
+        {
+            <div class="playlist-picker__empty"><span class="spinner spinner--dark" aria-hidden="true"></span> Loading playlists…</div>
+        }
+        else
+        {
+            @if (_playlists.Count == 0)
+            {
+                <p class="playlist-picker__empty">No playlists yet. Create one below to add this film.</p>
+            }
+            else
+            {
+                <ul class="playlist-picker__list" aria-label="Playlists">
+                    @foreach (var playlist in _playlists)
+                    {
+                        var inPlaylist = _memberIds.Contains(playlist.Id);
+                        var busy = _busyPlaylistId == playlist.Id;
+                        <li @key="playlist.Id">
+                            <button type="button"
+                                    class="playlist-picker__row @(inPlaylist ? "is-selected" : string.Empty)"
+                                    aria-pressed="@(inPlaylist ? "true" : "false")"
+                                    disabled="@IsBusy"
+                                    @onclick="() => ToggleAsync(playlist)">
+                                <span class="playlist-picker__check" aria-hidden="true">
+                                    @if (busy)
+                                    {
+                                        <span class="spinner spinner--dark"></span>
+                                    }
+                                    else if (inPlaylist)
+                                    {
+                                        <Icon Name="check" Size="15" />
+                                    }
+                                </span>
+                                <span class="playlist-picker__name">@playlist.Name</span>
+                                <span class="playlist-picker__count">@(playlist.MovieCount == 1 ? "1 film" : $"{playlist.MovieCount} films")</span>
+                            </button>
+                        </li>
+                    }
+                </ul>
+            }
+
+            <form class="playlist-picker__create" @onsubmit="CreateAndAddAsync" @onsubmit:preventDefault="true">
+                <label class="field">
+                    <span>New playlist</span>
+                    <input type="text" class="input" placeholder="e.g. Family night" autocomplete="off" spellcheck="false"
+                           maxlength="100" aria-label="New playlist name"
+                           @bind="_newName" @bind:event="oninput" disabled="@IsBusy" />
+                </label>
+                <button type="submit" class="btn btn--primary playlist-picker__create-btn"
+                        disabled="@(IsBusy || string.IsNullOrWhiteSpace(_newName))">
+                    @if (_creating)
+                    {
+                        <span class="spinner spinner--dark" aria-hidden="true"></span>
+                    }
+                    else
+                    {
+                        <Icon Name="plus" Size="16" />
+                    }
+                    Create &amp; add
+                </button>
+            </form>
+
+            <div class="modal-card__actions">
+                <button type="button" class="btn btn--primary" @onclick="Close" disabled="@IsBusy">Done</button>
+            </div>
+        }
+    </section>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public Movie Movie { get; set; } = default!;
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private readonly string _titleId = $"playlist-picker-{Guid.NewGuid():N}";
+    private List<PlaylistSummary> _playlists = [];
+    private HashSet<Guid> _memberIds = [];
+    private bool _loading = true;
+    private string? _error;
+    private Guid? _busyPlaylistId;
+    private bool _creating;
+    private string _newName = string.Empty;
+
+    private bool IsBusy => _busyPlaylistId is not null || _creating;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        try
+        {
+            var playlistsTask = Playlists.GetPlaylistsAsync();
+            var membershipTask = Playlists.GetMoviePlaylistIdsAsync(Movie.Id);
+            await Task.WhenAll(playlistsTask, membershipTask);
+            _playlists = (await playlistsTask).ToList();
+            _memberIds = [.. await membershipTask];
+        }
+        catch (Exception ex)
+        {
+            _error = "Playlists could not be loaded. " + ex.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task ToggleAsync(PlaylistSummary playlist)
+    {
+        if (IsBusy)
+        {
+            return;
+        }
+
+        _error = null;
+        _busyPlaylistId = playlist.Id;
+        try
+        {
+            if (_memberIds.Contains(playlist.Id))
+            {
+                var removed = await Playlists.RemoveMovieAsync(playlist.Id, Movie.Id);
+                if (removed)
+                {
+                    _memberIds.Remove(playlist.Id);
+                    AdjustCount(playlist.Id, -1);
+                }
+                else
+                {
+                    _error = "The film could not be removed from that playlist.";
+                    await RefreshMembershipAsync();
+                }
+            }
+            else
+            {
+                var added = await Playlists.AddMovieAsync(playlist.Id, Movie.Id);
+                if (added)
+                {
+                    _memberIds.Add(playlist.Id);
+                    AdjustCount(playlist.Id, 1);
+                }
+                else
+                {
+                    _error = "The film could not be added. The playlist or film may have changed.";
+                    await RefreshMembershipAsync();
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = "The playlist could not be updated. " + ex.Message;
+        }
+        finally
+        {
+            _busyPlaylistId = null;
+        }
+    }
+
+    private async Task CreateAndAddAsync()
+    {
+        if (IsBusy || string.IsNullOrWhiteSpace(_newName))
+        {
+            return;
+        }
+
+        _creating = true;
+        _error = null;
+        try
+        {
+            var created = await Playlists.CreatePlaylistAsync(_newName);
+            await Playlists.AddMovieAsync(created.Id, Movie.Id);
+            _newName = string.Empty;
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _creating = false;
+        }
+    }
+
+    private async Task RefreshMembershipAsync()
+    {
+        try
+        {
+            var playlistsTask = Playlists.GetPlaylistsAsync();
+            var membershipTask = Playlists.GetMoviePlaylistIdsAsync(Movie.Id);
+            await Task.WhenAll(playlistsTask, membershipTask);
+            _playlists = (await playlistsTask).ToList();
+            _memberIds = [.. await membershipTask];
+        }
+        catch (Exception)
+        {
+            // Keep the message from the failed add/remove.
+        }
+    }
+
+    private void AdjustCount(Guid playlistId, int delta)
+    {
+        var index = _playlists.FindIndex(p => p.Id == playlistId);
+        if (index < 0)
+        {
+            return;
+        }
+
+        var playlist = _playlists[index];
+        _playlists[index] = playlist with { MovieCount = Math.Max(0, playlist.MovieCount + delta) };
+    }
+
+    private async Task Close()
+    {
+        if (!IsBusy)
+        {
+            await OnClose.InvokeAsync();
+        }
+    }
+
+    private async Task OnKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key == "Escape")
+        {
+            await Close();
+        }
+    }
+}

@@ -45,7 +45,21 @@ public interface IMovieCatalogService
     Task<Movie?> GetMovieAsync(Guid id, CancellationToken ct = default);
     Task<bool> RemoveMovieAsync(Guid id, CancellationToken ct = default);
     Task<LibraryStats> GetStatsAsync(Guid? libraryId = null, CancellationToken ct = default);
+    Task<LibraryStats> GetStatsAsync(Guid? libraryId, Guid? playlistId, CancellationToken ct = default);
     Task<IReadOnlyList<string>> GetGenresAsync(Guid? libraryId = null, CancellationToken ct = default);
+    Task<IReadOnlyList<string>> GetGenresAsync(Guid? libraryId, Guid? playlistId, CancellationToken ct = default);
+}
+
+public interface IPlaylistService
+{
+    Task<IReadOnlyList<PlaylistSummary>> GetPlaylistsAsync(CancellationToken ct = default);
+    Task<PlaylistSummary?> GetPlaylistAsync(Guid id, CancellationToken ct = default);
+    Task<PlaylistSummary> CreatePlaylistAsync(string name, CancellationToken ct = default);
+    Task<PlaylistSummary?> RenamePlaylistAsync(Guid id, string name, CancellationToken ct = default);
+    Task DeletePlaylistAsync(Guid id, CancellationToken ct = default);
+    Task<bool> AddMovieAsync(Guid playlistId, Guid movieId, CancellationToken ct = default);
+    Task<bool> RemoveMovieAsync(Guid playlistId, Guid movieId, CancellationToken ct = default);
+    Task<IReadOnlyList<Guid>> GetMoviePlaylistIdsAsync(Guid movieId, CancellationToken ct = default);
 }
 
 public interface IOmdbClient

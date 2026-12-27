@@ -1,11 +1,13 @@
 @page "/"
 @page "/library"
 @page "/libraries/{LibraryId:guid}"
+@page "/playlists/{PlaylistId:guid}"
 @implements IAsyncDisposable
 @using Microsoft.JSInterop
 @inject IMovieCatalogService Catalog
 @inject ILibraryFolderService Folders
 @inject ILibraryService Libraries
+@inject IPlaylistService Playlists
 @inject ISettingsService Settings
 @inject ILibraryJobService Jobs
 @inject LibraryViewState View
@@ -20,18 +22,47 @@
         <p class="page-sub">@Subtitle</p>
     </div>
     <div class="page-head__actions">
-        <button type="button" class="btn btn--primary btn--scan" @onclick="StartScanAsync" disabled="@(_job.IsRunning || _loading || !_hasFolders)">
-            @if (_job.IsRunning)
+        @if (IsPlaylist)
+        {
+            @if (_playlist is not null)
             {
-                <span class="spinner" aria-hidden="true"></span>
-                <span>@(_job.Phase == JobPhase.Scanning ? "Scanning…" : "Fetching details…")</span>
+                @if (_renamingPlaylist)
+                {
+                    <form class="library-rename playlist-rename" @onsubmit="SavePlaylistRenameAsync" @onsubmit:preventDefault="true">
+                        <input type="text" class="input" aria-label="Playlist name" maxlength="100"
+                               @bind="_renamePlaylistDraft" @bind:event="oninput" disabled="@_renamePlaylistBusy" />
+                        <button type="submit" class="btn btn--primary btn--compact"
+                                disabled="@(_renamePlaylistBusy || string.IsNullOrWhiteSpace(_renamePlaylistDraft))">Save</button>
+                        <button type="button" class="btn btn--ghost btn--compact" @onclick="CancelRenamePlaylist" disabled="@_renamePlaylistBusy">Cancel</button>
+                    </form>
+                }
+                else
+                {
+                    <button type="button" class="btn btn--ghost btn--compact" @onclick="StartRenamePlaylist">
+                        <Icon Name="edit" Size="16" /> Rename
+                    </button>
+                    <button type="button" class="icon-btn icon-btn--danger" aria-label="@($"Delete {_playlist.Name}")" title="Delete playlist"
+                            @onclick="() => _deletePlaylistOpen = true">
+                        <Icon Name="trash" Size="17" />
+                    </button>
+                }
             }
-            else
-            {
-                <Icon Name="refresh" />
-                <span>Scan &amp; fetch info</span>
-            }
-        </button>
+        }
+        else
+        {
+            <button type="button" class="btn btn--primary btn--scan" @onclick="StartScanAsync" disabled="@(_job.IsRunning || _loading || !_hasFolders)">
+                @if (_job.IsRunning)
+                {
+                    <span class="spinner" aria-hidden="true"></span>
+                    <span>@(_job.Phase == JobPhase.Scanning ? "Scanning…" : "Fetching details…")</span>
+                }
+                else
+                {
+                    <Icon Name="refresh" />
+                    <span>Scan &amp; fetch info</span>
+                }
+            </button>
+        }
     </div>
 </header>
 
@@ -40,7 +71,7 @@
     <p class="inline-alert inline-alert--error page-alert" role="alert"><Icon Name="alert" /><span>@_actionError</span></p>
 }
 
-@if (!_hasFolders && !_loading)
+@if (!IsPlaylist && !_hasFolders && !_loading)
 {
     <section class="onboarding" aria-labelledby="onboarding-title">
         <div class="onboarding__copy">
@@ -104,7 +135,7 @@
         </div>
     </section>
 }
-else if (_hasFolders && _stats.TotalMovies == 0 && !_loading)
+else if (!IsPlaylist && _hasFolders && _stats.TotalMovies == 0 && !_loading)
 {
     <section class="empty-state">
         <span class="empty-state__icon"><Icon Name="folder-open" Size="28" /></span>
@@ -124,6 +155,15 @@ else if (_hasFolders && _stats.TotalMovies == 0 && !_loading)
             <Icon Name="refresh" />
             <span>Scan &amp; fetch info</span>
         </button>
+    </section>
+}
+else if (IsPlaylist && !_loading && _playlist is null)
+{
+    <section class="empty-state">
+        <span class="empty-state__icon"><Icon Name="playlist" Size="28" /></span>
+        <h2>That playlist isn't in MovieListing</h2>
+        <p>@(_error ?? "It may have been deleted. Choose another playlist from the left panel.")</p>
+        <a class="btn btn--primary" href="/"><Icon Name="grid" Size="16" /> Back to All films</a>
     </section>
 }
 else
@@ -260,12 +300,26 @@ else
     }
     else if (_result is not null && _result.TotalCount == 0)
     {
-        <section class="empty-state empty-state--filters">
-            <span class="empty-state__icon"><Icon Name="search" Size="26" /></span>
-            <h2>No films match these filters</h2>
-            <p>Try a different title, loosen the filters, or clear everything to return to the full shelf.</p>
-            <button type="button" class="btn btn--primary" @onclick="ClearAllFiltersAsync"><Icon Name="x" Size="16" /> Clear all filters</button>
-        </section>
+        if (IsPlaylist && !View.HasAnyFilter)
+        {
+            <section class="empty-state">
+                <span class="empty-state__icon"><Icon Name="playlist" Size="28" /></span>
+                <h2>This playlist is empty</h2>
+                <p>Open a film and choose <strong>Add to playlist</strong> to put it here.</p>
+                <a class="btn btn--primary" href="@(_libraries.FirstOrDefault() is { } firstLibrary ? $"/libraries/{firstLibrary.Id}" : "/")">
+                    <Icon Name="film" Size="16" /> Browse films
+                </a>
+            </section>
+        }
+        else
+        {
+            <section class="empty-state empty-state--filters">
+                <span class="empty-state__icon"><Icon Name="search" Size="26" /></span>
+                <h2>No films match these filters</h2>
+                <p>Try a different title, loosen the filters, or clear everything to return to the full shelf.</p>
+                <button type="button" class="btn btn--primary" @onclick="ClearAllFiltersAsync"><Icon Name="x" Size="16" /> Clear all filters</button>
+            </section>
+        }
     }
     else if (_result is not null)
     {
@@ -285,7 +339,14 @@ else
         <div class="poster-grid @(_loading ? "is-refreshing" : string.Empty)" style="@PosterGridStyle" aria-busy="@(_loading ? "true" : "false")">
             @foreach (var movie in _result.Items)
             {
-                <MovieCard Movie="movie" DetailQuery="@DetailQuery" @key="movie.Id" />
+                @if (IsPlaylist)
+                {
+                    <MovieCard Movie="movie" DetailQuery="@DetailQuery" OnRemove="RemoveMovieFromPlaylistAsync" @key="movie.Id" />
+                }
+                else
+                {
+                    <MovieCard Movie="movie" DetailQuery="@DetailQuery" @key="movie.Id" />
+                }
             }
         </div>
 
@@ -312,8 +373,18 @@ else
     <FilterDrawer State="View" Genres="_genres" OnClose="CloseFilters" OnApply="ApplyFiltersAsync" OnClearAll="ClearAllFromDrawerAsync" />
 }
 
+@if (_deletePlaylistOpen && _playlist is not null)
+{
+    <ConfirmDialog Title="@($"Delete the playlist \"{_playlist.Name}\"?")"
+                   Body="The playlist and its film list are removed from MovieListing. Its films stay in your libraries and no files on disk are changed."
+                   ConfirmLabel="@(_deletePlaylistBusy ? "Deleting…" : "Delete playlist")"
+                   Danger="true" IsBusy="_deletePlaylistBusy"
+                   OnConfirm="ConfirmDeletePlaylistAsync" OnCancel="() => _deletePlaylistOpen = false" />
+}
+
 @code {
     [Parameter] public Guid? LibraryId { get; set; }
+    [Parameter] public Guid? PlaylistId { get; set; }
 
     [SupplyParameterFromQuery(Name = "needsAttention")]
     public bool? NeedsAttention { get; set; }
@@ -338,6 +409,7 @@ else
     private LibraryStats _stats = new();
     private IReadOnlyList<LibrarySummary> _libraries = [];
     private LibrarySummary? _library;
+    private PlaylistSummary? _playlist;
     private IReadOnlyList<string> _genres = [];
     private IReadOnlyList<LibraryFolder> _folders = [];
     private LibraryJobSnapshot _job = new();
@@ -352,7 +424,13 @@ else
     private CancellationTokenSource? _searchCts;
     private bool _disposed;
     private Guid? _currentLibraryId;
+    private Guid? _currentPlaylistId;
     private bool _hasLoaded;
+    private bool _renamingPlaylist;
+    private string _renamePlaylistDraft = string.Empty;
+    private bool _renamePlaylistBusy;
+    private bool _deletePlaylistOpen;
+    private bool _deletePlaylistBusy;
 
     private int _resultsVersion;
     private ElementReference _loadMoreSentinel;
@@ -362,7 +440,9 @@ else
     private bool _scrollObserverAttached;
     private double? _pendingScrollY;
 
-    private string Heading => _library?.Name ?? "All films";
+    private bool IsPlaylist => PlaylistId is not null;
+
+    private string Heading => _playlist?.Name ?? _library?.Name ?? "All films";
 
     private string PosterGridStyle => $"--poster-size: {View.PosterSize.ToString(CultureInfo.InvariantCulture)}px";
 
@@ -376,7 +456,11 @@ else
                 parts.Add("needsAttention=true");
             }
 
-            if (LibraryId is null)
+            if (PlaylistId is { } playlistId)
+            {
+                parts.Add($"fromPlaylist={playlistId}");
+            }
+            else if (LibraryId is null)
             {
                 parts.Add("from=all");
             }
@@ -417,6 +501,17 @@ else
     {
         get
         {
+            if (IsPlaylist)
+            {
+                if (_playlist is null)
+                {
+                    return _loading ? "Loading playlist…" : "Playlist not found.";
+                }
+
+                var count = _stats.TotalMovies;
+                return count == 1 ? "Playlist · 1 film" : $"Playlist · {count} films";
+            }
+
             if (!_hasFolders)
             {
                 return _libraries.Count == 0
@@ -641,7 +736,7 @@ else
     protected override async Task OnParametersSetAsync()
     {
         if (_disposed) return;
-        if (_hasLoaded && _currentLibraryId == LibraryId)
+        if (_hasLoaded && _currentLibraryId == LibraryId && _currentPlaylistId == PlaylistId)
         {
             var wantsAttentionFilter = WantsAttentionFilter;
             if (View.NeedsAttentionOnly != wantsAttentionFilter)
@@ -653,9 +748,19 @@ else
             return;
         }
 
-        var scopeChanged = View.EnsureScope(LibraryId);
+        var scopeChanged = View.EnsureScope(LibraryId, PlaylistId);
         _currentLibraryId = LibraryId;
+        _currentPlaylistId = PlaylistId;
         _hasLoaded = true;
+        if (scopeChanged)
+        {
+            _renamingPlaylist = false;
+            _renamePlaylistDraft = string.Empty;
+            _deletePlaylistOpen = false;
+            _actionError = null;
+            _playlist = null;
+        }
+
         var wantsAttention = WantsAttentionFilter;
         if (View.NeedsAttentionOnly != wantsAttention)
         {
@@ -665,7 +770,7 @@ else
         }
         else if (!scopeChanged)
         {
-            // Returning to the same library (for example after removing a film or pressing Back):
+            // Returning to the same library or playlist (for example after removing a film or pressing Back):
             // keep the filters, the loaded pages and restore the scroll position after rendering.
             _pendingScrollY = View.ScrollY;
         }
@@ -705,13 +810,16 @@ else
         {
             var query = View.BuildQuery();
             var resultTask = Catalog.SearchAsync(query);
-            var statsTask = Catalog.GetStatsAsync(LibraryId);
-            var genresTask = Catalog.GetGenresAsync(LibraryId);
+            var statsTask = Catalog.GetStatsAsync(LibraryId, PlaylistId);
+            var genresTask = Catalog.GetGenresAsync(LibraryId, PlaylistId);
             var librariesTask = Libraries.GetLibrariesAsync();
             var foldersTask = LibraryId is { } libraryId
                 ? Folders.GetFoldersAsync(libraryId)
                 : Task.FromResult<IReadOnlyList<LibraryFolder>>([]);
-            await Task.WhenAll(resultTask, statsTask, genresTask, librariesTask, foldersTask);
+            var playlistTask = PlaylistId is { } playlistId
+                ? Playlists.GetPlaylistAsync(playlistId)
+                : Task.FromResult<PlaylistSummary?>(null);
+            await Task.WhenAll(resultTask, statsTask, genresTask, librariesTask, foldersTask, playlistTask);
 
             if (version != _resultsVersion || _disposed) return;
 
@@ -720,10 +828,15 @@ else
             _genres = await genresTask;
             _libraries = await librariesTask;
             _folders = await foldersTask;
+            _playlist = await playlistTask;
             _library = LibraryId is { } id ? _libraries.FirstOrDefault(l => l.Id == id) : null;
             if (LibraryId is not null && _library is null)
             {
                 _error = "That library no longer exists.";
+            }
+            else if (PlaylistId is not null && _playlist is null)
+            {
+                _error = "That playlist no longer exists.";
             }
         }
         catch (Exception ex)
@@ -755,7 +868,7 @@ else
         try
         {
             var resultTask = Catalog.SearchAsync(View.BuildQuery());
-            var statsTask = Catalog.GetStatsAsync(LibraryId);
+            var statsTask = Catalog.GetStatsAsync(LibraryId, PlaylistId);
             await Task.WhenAll(resultTask, statsTask);
             if (version != _resultsVersion || _disposed) return;
 
@@ -903,6 +1016,101 @@ else
         View.ClearFilters();
         await ReloadResultsAsync();
         SyncAttentionQuery();
+    }
+
+    private async Task RemoveMovieFromPlaylistAsync(Movie movie)
+    {
+        if (PlaylistId is not { } playlistId)
+        {
+            return;
+        }
+
+        _actionError = null;
+        try
+        {
+            await Playlists.RemoveMovieAsync(playlistId, movie.Id);
+            await LoadAllAsync();
+        }
+        catch (Exception ex)
+        {
+            _actionError = "The film could not be removed from the playlist. " + ex.Message;
+        }
+    }
+
+    private void StartRenamePlaylist()
+    {
+        _renamePlaylistDraft = _playlist?.Name ?? string.Empty;
+        _renamingPlaylist = true;
+        _actionError = null;
+    }
+
+    private void CancelRenamePlaylist()
+    {
+        if (_renamePlaylistBusy)
+        {
+            return;
+        }
+
+        _renamingPlaylist = false;
+        _renamePlaylistDraft = string.Empty;
+    }
+
+    private async Task SavePlaylistRenameAsync()
+    {
+        if (PlaylistId is not { } playlistId || _renamePlaylistBusy || string.IsNullOrWhiteSpace(_renamePlaylistDraft))
+        {
+            return;
+        }
+
+        _renamePlaylistBusy = true;
+        _actionError = null;
+        try
+        {
+            var renamed = await Playlists.RenamePlaylistAsync(playlistId, _renamePlaylistDraft);
+            if (renamed is null)
+            {
+                _actionError = "That playlist no longer exists.";
+            }
+            else
+            {
+                _playlist = renamed;
+                _renamingPlaylist = false;
+                _renamePlaylistDraft = string.Empty;
+            }
+        }
+        catch (Exception ex)
+        {
+            _actionError = ex.Message;
+        }
+        finally
+        {
+            _renamePlaylistBusy = false;
+        }
+    }
+
+    private async Task ConfirmDeletePlaylistAsync()
+    {
+        if (PlaylistId is not { } playlistId || _deletePlaylistBusy)
+        {
+            return;
+        }
+
+        _deletePlaylistBusy = true;
+        _actionError = null;
+        try
+        {
+            await Playlists.DeletePlaylistAsync(playlistId);
+            _deletePlaylistOpen = false;
+            Navigation.NavigateTo("/");
+        }
+        catch (Exception ex)
+        {
+            _actionError = "The playlist could not be deleted. " + ex.Message;
+        }
+        finally
+        {
+            _deletePlaylistBusy = false;
+        }
     }
 
     private async Task ClearAllFiltersAsync()

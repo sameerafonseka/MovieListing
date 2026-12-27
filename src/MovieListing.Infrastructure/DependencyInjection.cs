@@ -36,6 +36,7 @@ public static class DependencyInjection
         services.AddScoped<ILibraryService, LibraryService>();
         services.AddScoped<ILibraryFolderService, LibraryFolderService>();
         services.AddScoped<IMovieCatalogService, MovieCatalogService>();
+        services.AddScoped<IPlaylistService, PlaylistService>();
         services.AddScoped<IMovieMetadataService, MovieMetadataService>();
         services.AddScoped<IFileSystemService, FileSystemService>();
         services.AddScoped<LibraryScanner>();
@@ -101,6 +102,7 @@ public static class DependencyInjection
         await db.Database.EnsureCreatedAsync(ct).ConfigureAwait(false);
         await EnsureAddedColumnsAsync(db, ct).ConfigureAwait(false);
         await EnsureLibrarySchemaAsync(db, ct).ConfigureAwait(false);
+        await EnsurePlaylistSchemaAsync(db, ct).ConfigureAwait(false);
         await db.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;", ct).ConfigureAwait(false);
     }
 
@@ -253,6 +255,25 @@ public static class DependencyInjection
                 await connection.CloseAsync().ConfigureAwait(false);
             }
         }
+    }
+
+    private static async Task EnsurePlaylistSchemaAsync(MovieListingDbContext db, CancellationToken ct)
+    {
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE IF NOT EXISTS "Playlists" (
+                "Id" TEXT NOT NULL CONSTRAINT "PK_Playlists" PRIMARY KEY,
+                "Name" TEXT NOT NULL,
+                "CreatedUtc" TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_Playlists_Name" ON "Playlists" ("Name");
+            CREATE TABLE IF NOT EXISTS "PlaylistItems" (
+                "PlaylistId" TEXT NOT NULL,
+                "FolderPath" TEXT NOT NULL,
+                CONSTRAINT "PK_PlaylistItems" PRIMARY KEY ("PlaylistId", "FolderPath"),
+                CONSTRAINT "FK_PlaylistItems_Playlists_PlaylistId" FOREIGN KEY ("PlaylistId") REFERENCES "Playlists" ("Id") ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS "IX_PlaylistItems_FolderPath" ON "PlaylistItems" ("FolderPath");
+            """, ct).ConfigureAwait(false);
     }
 
     private static async Task ExecuteAsync(DbConnection connection, string sql, CancellationToken ct)

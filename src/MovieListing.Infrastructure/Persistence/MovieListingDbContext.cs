@@ -9,6 +9,8 @@ public sealed class MovieListingDbContext(DbContextOptions<MovieListingDbContext
     public DbSet<LibraryFolder> LibraryFolders => Set<LibraryFolder>();
     public DbSet<Movie> Movies => Set<Movie>();
     public DbSet<MovieGenre> MovieGenres => Set<MovieGenre>();
+    public DbSet<Playlist> Playlists => Set<Playlist>();
+    public DbSet<PlaylistItem> PlaylistItems => Set<PlaylistItem>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -66,6 +68,24 @@ public sealed class MovieListingDbContext(DbContextOptions<MovieListingDbContext
             entity.HasKey(g => new { g.MovieId, g.Name });
             entity.Property(g => g.Name).HasMaxLength(64).IsRequired();
             entity.HasIndex(g => g.Name);
+        });
+
+        modelBuilder.Entity<Playlist>(entity =>
+        {
+            entity.HasKey(p => p.Id);
+            entity.Property(p => p.Name).HasMaxLength(100).IsRequired();
+            entity.HasIndex(p => p.Name).IsUnique();
+            entity.HasMany(p => p.Items)
+                .WithOne(i => i.Playlist)
+                .HasForeignKey(i => i.PlaylistId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<PlaylistItem>(entity =>
+        {
+            entity.HasKey(i => new { i.PlaylistId, i.FolderPath });
+            entity.Property(i => i.FolderPath).HasMaxLength(1024).IsRequired();
+            entity.HasIndex(i => i.FolderPath);
         });
     }
 }

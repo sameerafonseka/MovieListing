@@ -4,6 +4,7 @@
 @inject ILibraryJobService Jobs
 @inject IMovieCatalogService Catalog
 @inject ILibraryService Libraries
+@inject IPlaylistService Playlists
 @inject ILibraryChangeNotifier LibraryChanges
 
 <div class="app-shell">
@@ -59,6 +60,58 @@
             }
         </nav>
 
+        <nav class="side-nav side-nav--playlists" aria-label="Playlists">
+            <div class="side-nav__head">
+                <p class="side-nav__label">Playlists</p>
+                <button type="button" class="side-nav__add" @onclick="StartCreatePlaylist" title="New playlist"
+                        aria-label="New playlist" disabled="@_playlistBusy">
+                    <Icon Name="plus" Size="15" />
+                </button>
+            </div>
+            @if (_creatingPlaylist)
+            {
+                <form class="playlist-create" @onsubmit="CreatePlaylistAsync" @onsubmit:preventDefault="true">
+                    <input type="text" class="input playlist-create__input" placeholder="Playlist name" aria-label="New playlist name"
+                           maxlength="100" @bind="_newPlaylistName" @bind:event="oninput"
+                           disabled="@_playlistBusy" autofocus />
+                    <div class="playlist-create__actions">
+                        <button type="submit" class="btn btn--primary btn--compact"
+                                disabled="@(_playlistBusy || string.IsNullOrWhiteSpace(_newPlaylistName))">
+                            Create
+                        </button>
+                        <button type="button" class="btn btn--ghost btn--compact" @onclick="CancelCreatePlaylist" disabled="@_playlistBusy">
+                            Cancel
+                        </button>
+                    </div>
+                </form>
+            }
+            @if (!string.IsNullOrWhiteSpace(_playlistError))
+            {
+                <p class="side-nav__error" role="alert">@_playlistError</p>
+            }
+            @if (_playlists.Count == 0)
+            {
+                <p class="side-nav__empty">No playlists yet.</p>
+            }
+            else
+            {
+                @foreach (var playlist in _playlists)
+                {
+                    <a class="side-link @(IsPlaylistActive(playlist.Id) ? "is-active" : string.Empty)"
+                       href="@($"/playlists/{playlist.Id}")"
+                       aria-current="@(IsPlaylistActive(playlist.Id) ? "page" : null)"
+                       title="@playlist.Name">
+                        <Icon Name="playlist" />
+                        <span class="side-link__name">@playlist.Name</span>
+                        @if (playlist.MovieCount > 0)
+                        {
+                            <span class="side-link__count">@playlist.MovieCount</span>
+                        }
+                    </a>
+                }
+            }
+        </nav>
+
         <div class="sidebar__spacer"></div>
 
         <p class="sidebar__foot">Your films stay on this PC.</p>
@@ -91,6 +144,11 @@
 @code {
     private LibraryStats _stats = new();
     private IReadOnlyList<LibrarySummary> _libraries = [];
+    private IReadOnlyList<PlaylistSummary> _playlists = [];
+    private bool _creatingPlaylist;
+    private string _newPlaylistName = string.Empty;
+    private string? _playlistError;
+    private bool _playlistBusy;
     private bool _wasRunning;
 
     private string CurrentPath
@@ -109,6 +167,51 @@
     private bool IsLibraryActive(Guid id) =>
         CurrentPath.StartsWith($"/libraries/{id}", StringComparison.OrdinalIgnoreCase);
 
+    private bool IsPlaylistActive(Guid id) =>
+        CurrentPath.StartsWith($"/playlists/{id}", StringComparison.OrdinalIgnoreCase);
+
+    private void StartCreatePlaylist()
+    {
+        _playlistError = null;
+        _newPlaylistName = string.Empty;
+        _creatingPlaylist = true;
+    }
+
+    private void CancelCreatePlaylist()
+    {
+        if (_playlistBusy) return;
+        _creatingPlaylist = false;
+        _newPlaylistName = string.Empty;
+        _playlistError = null;
+    }
+
+    private async Task CreatePlaylistAsync()
+    {
+        if (_playlistBusy || string.IsNullOrWhiteSpace(_newPlaylistName))
+        {
+            return;
+        }
+
+        _playlistBusy = true;
+        _playlistError = null;
+        try
+        {
+            var created = await Playlists.CreatePlaylistAsync(_newPlaylistName);
+            _creatingPlaylist = false;
+            _newPlaylistName = string.Empty;
+            await LoadChromeAsync();
+            Navigation.NavigateTo($"/playlists/{created.Id}");
+        }
+        catch (Exception ex)
+        {
+            _playlistError = ex.Message;
+        }
+        finally
+        {
+            _playlistBusy = false;
+        }
+    }
+
     protected override async Task OnInitializedAsync()
     {
         _wasRunning = Jobs.Current.IsRunning;
@@ -124,9 +227,11 @@
         {
             var statsTask = Catalog.GetStatsAsync();
             var librariesTask = Libraries.GetLibrariesAsync();
-            await Task.WhenAll(statsTask, librariesTask);
+            var playlistsTask = Playlists.GetPlaylistsAsync();
+            await Task.WhenAll(statsTask, librariesTask, playlistsTask);
             _stats = await statsTask;
             _libraries = await librariesTask;
+            _playlists = await playlistsTask;
         }
         catch
         {

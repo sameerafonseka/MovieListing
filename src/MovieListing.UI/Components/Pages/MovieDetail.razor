@@ -5,6 +5,7 @@
 @inject ILibraryJobService Jobs
 @inject IFileSystemService FileSystem
 @inject IPosterUrlProvider PosterUrls
+@inject IPlaylistService Playlists
 @inject NavigationManager Navigation
 
 <PageTitle>@(_movie is null ? "Film" : MovieTitleFormatter.Format(_movie)) · MovieListing</PageTitle>
@@ -154,6 +155,9 @@ else
                         <Icon Name="search" Size="17" /> Fix match
                     </button>
                 }
+                <button type="button" class="btn btn--secondary" @onclick="() => _playlistPickerOpen = true" disabled="@busy">
+                    <Icon Name="playlist" Size="17" /> Add to playlist
+                </button>
                 <button type="button" class="btn btn--ghost" @onclick="OpenFolderAsync" disabled="@busy">
                     <Icon Name="folder-open" Size="17" /> Open folder
                 </button>
@@ -380,6 +384,11 @@ else
         <MatchDialog Movie="movie" IsBlocked="@(_job.IsRunning)" OnClose="() => _fixOpen = false" OnApplied="HandleMatchAppliedAsync" />
     }
 
+    @if (_playlistPickerOpen)
+    {
+        <PlaylistPickerDialog Movie="movie" OnClose="() => _playlistPickerOpen = false" />
+    }
+
     @if (_removeOpen)
     {
         <ConfirmDialog Title="Remove this film from MovieListing?"
@@ -418,13 +427,20 @@ else
     [SupplyParameterFromQuery(Name = "from")]
     public string? From { get; set; }
 
+    [SupplyParameterFromQuery(Name = "fromPlaylist")]
+    public string? FromPlaylist { get; set; }
+
     private bool FromAllFilms => string.Equals(From, "all", StringComparison.OrdinalIgnoreCase);
+
+    private Guid? FromPlaylistId => Guid.TryParse(FromPlaylist, out var id) ? id : null;
 
     private Movie? _movie;
     private LibraryJobSnapshot _job = new();
     private bool _loading = true;
     private bool _notFound;
     private bool _fixOpen;
+    private bool _playlistPickerOpen;
+    private string? _sourcePlaylistName;
     private bool _removeOpen;
     private bool _removeBusy;
     private bool _replaceOpen;
@@ -458,19 +474,23 @@ else
 
     private string AttentionQuery => ReturnsToAttentionFilter ? "?needsAttention=true" : string.Empty;
 
-    private string BackHref => FromAllFilms
-        ? $"/{AttentionQuery}"
-        : _movie?.LibraryFolder is { } folder
-            ? $"/libraries/{folder.LibraryId}{AttentionQuery}"
-            : $"/{AttentionQuery}";
+    private string BackHref => FromPlaylistId is { } playlistId
+        ? $"/playlists/{playlistId}{AttentionQuery}"
+        : FromAllFilms
+            ? $"/{AttentionQuery}"
+            : _movie?.LibraryFolder is { } folder
+                ? $"/libraries/{folder.LibraryId}{AttentionQuery}"
+                : $"/{AttentionQuery}";
 
     private string BackLabel
     {
         get
         {
-            var name = FromAllFilms
-                ? "All films"
-                : _movie?.LibraryFolder?.Library?.Name ?? "All films";
+            var name = FromPlaylistId is not null
+                ? _sourcePlaylistName ?? "Playlist"
+                : FromAllFilms
+                    ? "All films"
+                    : _movie?.LibraryFolder?.Library?.Name ?? "All films";
             return ReturnsToAttentionFilter ? $"{name} · Needs my attention" : name;
         }
     }
@@ -495,11 +515,25 @@ else
         _message = null;
         _error = null;
         _fixOpen = false;
+        _playlistPickerOpen = false;
+        _sourcePlaylistName = null;
         _removeOpen = false;
         _replaceOpen = false;
         _candidateConflict = null;
         _candidateConflictFiles = [];
         _job = Jobs.Current;
+        if (FromPlaylistId is { } playlistId)
+        {
+            try
+            {
+                _sourcePlaylistName = (await Playlists.GetPlaylistAsync(playlistId))?.Name;
+            }
+            catch (Exception)
+            {
+                _sourcePlaylistName = null;
+            }
+        }
+
         await LoadMovieAsync(showLoading: true);
     }
 

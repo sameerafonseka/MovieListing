@@ -14,6 +14,7 @@ public sealed class LibraryViewState
     public const int DefaultPosterSize = 210;
 
     public Guid? LibraryId { get; set; }
+    public Guid? PlaylistId { get; set; }
     public int PosterSize { get; set; } = DefaultPosterSize;
     public string Search { get; set; } = string.Empty;
     public double? MinImdbRating { get; set; }
@@ -53,6 +54,7 @@ public sealed class LibraryViewState
         return new MovieQuery
         {
             LibraryId = LibraryId,
+            PlaylistId = PlaylistId,
             Search = string.IsNullOrWhiteSpace(Search) ? null : Search.Trim(),
             MinImdbRating = MinImdbRating,
             ParentalRatings = ParentalRatings.ToList(),
@@ -74,15 +76,16 @@ public sealed class LibraryViewState
     /// Returns false when returning to the same library (for example from a film detail page),
     /// so its filters, loaded pages and scroll offset can be restored.
     /// </summary>
-    public bool EnsureScope(Guid? libraryId)
+    public bool EnsureScope(Guid? libraryId, Guid? playlistId = null)
     {
-        if (_scopeInitialized && LibraryId == libraryId)
+        if (_scopeInitialized && LibraryId == libraryId && PlaylistId == playlistId)
         {
             return false;
         }
 
         _scopeInitialized = true;
         LibraryId = libraryId;
+        PlaylistId = playlistId;
         ClearFilters();
         ScrollY = 0;
         return true;

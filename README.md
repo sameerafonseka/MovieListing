@@ -17,6 +17,7 @@ A local-only film catalog for Windows, built with Blazor Server and .NET 10. Poi
 - Existing `movie.nfo` or `poster.jpg` files are backed up to `.movievault/backups/<timestamp>/` before being replaced during a fetch, so nothing is deleted. Films from an earlier version still marked **Needs a file decision** are picked up on the next **Scan & fetch info**. Choosing **Use existing files** keeps the pre-existing files instead.
 - Refresh or re-fetch individual films from the detail page.
 - Remove an individual film from MovieListing's index from its detail page. Removal applies to every library and leaves the folder, video, `movie.nfo`, poster and backups on disk untouched; the next library scan discovers the folder again.
+- **Playlists:** create playlists from the left sidebar below **Libraries**, add films from a film's detail page with **Add to playlist** (one film can be in several playlists), and browse each playlist with the same poster grid, search, filters, sort, poster size and infinite scroll as a library. Remove a film from a playlist with the × on its poster; rename or delete the playlist from its page. Playlist membership is stored by film folder, so a film indexed in several libraries appears once and stays on the playlist if a rescan finds the folder again. Deleting a playlist never changes films, libraries or files on disk.
 
 ## Requirements
 

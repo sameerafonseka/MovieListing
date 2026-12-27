@@ -14,9 +14,11 @@ public sealed class MovieCatalogService(
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
-        IQueryable<Movie> scoped = query.LibraryId is { } libraryId
-            ? db.Movies.AsNoTracking().Where(m => m.LibraryFolder!.LibraryId == libraryId)
-            : AllMoviesUnique(db);
+        IQueryable<Movie> scoped = query.PlaylistId is { } playlistId
+            ? PlaylistMovies(db, playlistId)
+            : query.LibraryId is { } libraryId
+                ? db.Movies.AsNoTracking().Where(m => m.LibraryFolder!.LibraryId == libraryId)
+                : AllMoviesUnique(db);
 
         var libraryCount = await scoped.CountAsync(ct).ConfigureAwait(false);
         IQueryable<Movie> filtered = scoped;
@@ -170,13 +172,18 @@ public sealed class MovieCatalogService(
         return true;
     }
 
-    public async Task<LibraryStats> GetStatsAsync(Guid? libraryId = null, CancellationToken ct = default)
+    public Task<LibraryStats> GetStatsAsync(Guid? libraryId = null, CancellationToken ct = default) =>
+        GetStatsAsync(libraryId, playlistId: null, ct);
+
+    public async Task<LibraryStats> GetStatsAsync(Guid? libraryId, Guid? playlistId, CancellationToken ct = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
-        IQueryable<Movie> movies = libraryId is { } id
-            ? db.Movies.AsNoTracking().Where(m => m.LibraryFolder!.LibraryId == id)
-            : AllMoviesUnique(db);
+        IQueryable<Movie> movies = playlistId is { } pid
+            ? PlaylistMovies(db, pid)
+            : libraryId is { } id
+                ? db.Movies.AsNoTracking().Where(m => m.LibraryFolder!.LibraryId == id)
+                : AllMoviesUnique(db);
 
         var states = await movies
             .GroupBy(m => m.State)
@@ -192,18 +199,22 @@ public sealed class MovieCatalogService(
             .AverageAsync(m => (double?)m.ImdbRating, ct)
             .ConfigureAwait(false);
 
-        IQueryable<LibraryFolder> folders = db.LibraryFolders.AsNoTracking();
-        if (libraryId is { } folderLibraryId)
+        var folderCount = 0;
+        DateTime? lastScan = null;
+        if (playlistId is null)
         {
-            folders = folders.Where(f => f.LibraryId == folderLibraryId);
+            IQueryable<LibraryFolder> folders = db.LibraryFolders.AsNoTracking();
+            if (libraryId is { } folderLibraryId)
+            {
+                folders = folders.Where(f => f.LibraryId == folderLibraryId);
+            }
+
+            lastScan = await folders
+                .Where(f => f.LastScanUtc != null)
+                .MaxAsync(f => f.LastScanUtc, ct)
+                .ConfigureAwait(false);
+            folderCount = await folders.CountAsync(ct).ConfigureAwait(false);
         }
-
-        var lastScan = await folders
-            .Where(f => f.LastScanUtc != null)
-            .MaxAsync(f => f.LastScanUtc, ct)
-            .ConfigureAwait(false);
-
-        var folderCount = await folders.CountAsync(ct).ConfigureAwait(false);
 
         return new LibraryStats
         {
@@ -219,12 +230,17 @@ public sealed class MovieCatalogService(
         };
     }
 
-    public async Task<IReadOnlyList<string>> GetGenresAsync(Guid? libraryId = null, CancellationToken ct = default)
+    public Task<IReadOnlyList<string>> GetGenresAsync(Guid? libraryId = null, CancellationToken ct = default) =>
+        GetGenresAsync(libraryId, playlistId: null, ct);
+
+    public async Task<IReadOnlyList<string>> GetGenresAsync(Guid? libraryId, Guid? playlistId, CancellationToken ct = default)
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
-        IQueryable<MovieGenre> genres = libraryId is { } id
-            ? db.MovieGenres.AsNoTracking().Where(g => g.Movie!.LibraryFolder!.LibraryId == id)
-            : AllMoviesUnique(db).SelectMany(m => m.MovieGenres);
+        IQueryable<MovieGenre> genres = playlistId is { } pid
+            ? PlaylistMovies(db, pid).SelectMany(m => m.MovieGenres)
+            : libraryId is { } id
+                ? db.MovieGenres.AsNoTracking().Where(g => g.Movie!.LibraryFolder!.LibraryId == id)
+                : AllMoviesUnique(db).SelectMany(m => m.MovieGenres);
 
         return await genres
             .Select(g => g.Name)
@@ -233,6 +249,14 @@ public sealed class MovieCatalogService(
             .ToListAsync(ct)
             .ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// Films saved in a playlist, resolved to the single representative index row per film folder
+    /// so a film indexed in several libraries appears once.
+    /// </summary>
+    private static IQueryable<Movie> PlaylistMovies(MovieListingDbContext db, Guid playlistId) =>
+        AllMoviesUnique(db).Where(m =>
+            db.PlaylistItems.Any(i => i.PlaylistId == playlistId && i.FolderPath == m.FolderPath));
 
     /// <summary>
     /// The same physical film folder can belong to several libraries and is therefore indexed once
