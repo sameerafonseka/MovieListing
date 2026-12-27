@@ -48,6 +48,8 @@ public sealed class MovieListingDbContext(DbContextOptions<MovieListingDbContext
             entity.Property(m => m.Title).HasMaxLength(512).IsRequired();
             entity.Property(m => m.OriginalTitle).HasMaxLength(512);
             entity.Property(m => m.ImdbId).HasMaxLength(32);
+            entity.Property(m => m.TmdbId).HasMaxLength(32);
+            entity.Property(m => m.TrailerUrl).HasMaxLength(512);
             entity.Property(m => m.RatedRaw).HasMaxLength(64);
             entity.Property(m => m.PosterFileName).HasMaxLength(256);
             entity.Property(m => m.Source).HasMaxLength(128);

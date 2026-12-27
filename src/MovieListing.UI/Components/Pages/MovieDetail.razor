@@ -131,6 +131,9 @@ else
             }
 
             <div class="detail-actions">
+                <button type="button" class="btn btn--primary" @onclick="() => _trailerOpen = true" disabled="@busy">
+                    <Icon Name="play" Size="17" /> Watch trailer
+                </button>
                 @if (movie.NfoKeptExternal)
                 {
                     <button type="button" class="btn btn--secondary" @onclick="() => _replaceOpen = true" disabled="@busy">
@@ -400,6 +403,11 @@ else
         </section>
     </div>
 
+    @if (_trailerOpen)
+    {
+        <TrailerDialog Movie="movie" OnClose="() => _trailerOpen = false" />
+    }
+
     @if (_fixOpen)
     {
         <MatchDialog Movie="movie" IsBlocked="@(_job.IsRunning)" OnClose="() => _fixOpen = false" OnApplied="HandleMatchAppliedAsync" />
@@ -472,6 +480,7 @@ else
     private LibraryJobSnapshot _job = new();
     private bool _loading = true;
     private bool _notFound;
+    private bool _trailerOpen;
     private bool _fixOpen;
     private bool _playlistPickerOpen;
     private string? _sourcePlaylistName;
@@ -552,6 +561,7 @@ else
         _loadedId = Id;
         _message = null;
         _error = null;
+        _trailerOpen = false;
         _fixOpen = false;
         _playlistPickerOpen = false;
         _sourcePlaylistName = null;

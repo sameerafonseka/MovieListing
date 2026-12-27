@@ -38,6 +38,16 @@ internal static class MovieMapper
         movie.Country = metadata.Country;
         movie.Awards = metadata.Awards;
         movie.ImdbId = metadata.ImdbId;
+        if (!string.IsNullOrWhiteSpace(metadata.TmdbId))
+        {
+            movie.TmdbId = metadata.TmdbId.Trim();
+        }
+
+        if (!string.IsNullOrWhiteSpace(metadata.TrailerUrl))
+        {
+            movie.TrailerUrl = metadata.TrailerUrl.Trim();
+        }
+
         movie.ImdbRating = metadata.ImdbRating;
         movie.ImdbVotes = metadata.ImdbVotes;
         movie.Source = source;

@@ -275,12 +275,24 @@ internal sealed class FakeTmdbClient : ITmdbClient
 {
     public Dictionary<string, List<TmdbSearchItem>> SearchResults { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, TmdbMovie> Details { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> TmdbIdsByImdbId { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> TrailerUrls { get; } = new(StringComparer.OrdinalIgnoreCase);
     public int SearchCalls { get; private set; }
     public int DetailCalls { get; private set; }
+    public int FindCalls { get; private set; }
+    public int TrailerCalls { get; private set; }
+
+    /// <summary>When set, every lookup fails with a TMDB network error to test failure isolation.</summary>
+    public bool ThrowOnLookup { get; set; }
 
     public Task<IReadOnlyList<TmdbSearchItem>> SearchAsync(string credential, string title, int? year, CancellationToken ct = default)
     {
         SearchCalls++;
+        if (ThrowOnLookup)
+        {
+            throw new TmdbException(TmdbErrorKind.Network, "TMDB is unavailable.");
+        }
+
         if (SearchResults.TryGetValue(title.Trim(), out var items))
         {
             return Task.FromResult<IReadOnlyList<TmdbSearchItem>>(items);
@@ -292,6 +304,11 @@ internal sealed class FakeTmdbClient : ITmdbClient
     public Task<TmdbMovie> GetByTmdbIdAsync(string credential, string tmdbId, CancellationToken ct = default)
     {
         DetailCalls++;
+        if (ThrowOnLookup)
+        {
+            throw new TmdbException(TmdbErrorKind.Network, "TMDB is unavailable.");
+        }
+
         if (Details.TryGetValue(tmdbId, out var movie))
         {
             return Task.FromResult(movie);
@@ -302,6 +319,45 @@ internal sealed class FakeTmdbClient : ITmdbClient
 
     public Task<TmdbTestResult> TestCredentialAsync(string credential, CancellationToken ct = default) =>
         Task.FromResult(new TmdbTestResult(true, "TMDB accepted the key."));
+
+    public Task<string?> FindMovieIdByImdbIdAsync(string credential, string imdbId, CancellationToken ct = default)
+    {
+        FindCalls++;
+        if (ThrowOnLookup)
+        {
+            throw new TmdbException(TmdbErrorKind.Network, "TMDB is unavailable.");
+        }
+
+        if (TmdbIdsByImdbId.TryGetValue(imdbId, out var id))
+        {
+            return Task.FromResult<string?>(id);
+        }
+
+        var matched = Details.Values.FirstOrDefault(d =>
+            string.Equals(d.ImdbId, imdbId, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(d.TmdbId));
+        return Task.FromResult<string?>(matched?.TmdbId);
+    }
+
+    public Task<string?> GetTrailerUrlAsync(string credential, string tmdbId, CancellationToken ct = default)
+    {
+        TrailerCalls++;
+        if (ThrowOnLookup)
+        {
+            throw new TmdbException(TmdbErrorKind.Network, "TMDB is unavailable.");
+        }
+
+        if (TrailerUrls.TryGetValue(tmdbId, out var url))
+        {
+            return Task.FromResult<string?>(url);
+        }
+
+        if (Details.TryGetValue(tmdbId, out var movie) && !string.IsNullOrWhiteSpace(movie.TrailerUrl))
+        {
+            return Task.FromResult<string?>(movie.TrailerUrl);
+        }
+
+        return Task.FromResult<string?>(null);
+    }
 }
 
 internal sealed class FakeFilmsLkPosterFinder : IFilmsLkPosterFinder, IFilmsLkClient

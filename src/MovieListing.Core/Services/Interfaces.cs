@@ -83,6 +83,12 @@ public interface ITmdbClient
     Task<IReadOnlyList<TmdbSearchItem>> SearchAsync(string credential, string title, int? year, CancellationToken ct = default);
     Task<TmdbMovie> GetByTmdbIdAsync(string credential, string tmdbId, CancellationToken ct = default);
     Task<TmdbTestResult> TestCredentialAsync(string credential, CancellationToken ct = default);
+
+    /// <summary>Resolves a TMDB movie ID from an IMDb ID (tt...) using TMDB's find endpoint, or null when unknown.</summary>
+    Task<string?> FindMovieIdByImdbIdAsync(string credential, string imdbId, CancellationToken ct = default);
+
+    /// <summary>Returns the best YouTube trailer URL for a TMDB movie ID, or null when TMDB has none.</summary>
+    Task<string?> GetTrailerUrlAsync(string credential, string tmdbId, CancellationToken ct = default);
 }
 
 public interface IImdbParentsGuideClient
@@ -103,6 +109,12 @@ public interface IMovieMetadataService
 
     Task<IReadOnlyList<MovieCandidate>> SearchAsync(string query, int? year, MetadataSource source = MetadataSource.Omdb, CancellationToken ct = default);
     Task<MetadataApplyResult> ResolveConflictAsync(Guid movieId, ConflictAction action, CancellationToken ct = default);
+
+    /// <summary>
+    /// Returns the stored trailer URL, or looks it up on TMDB (by saved TMDB ID, saved IMDb ID, then title search)
+    /// and saves it to the catalog row when found. Never rewrites files in the film folder.
+    /// </summary>
+    Task<TrailerLookupResult> GetTrailerAsync(Guid movieId, CancellationToken ct = default);
 }
 
 public interface ILibraryJobService

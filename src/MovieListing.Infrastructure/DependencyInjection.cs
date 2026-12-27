@@ -119,7 +119,9 @@ public static class DependencyInjection
             ("Movies", "SexNuditySeverity", "INTEGER NOT NULL DEFAULT 0"),
             ("Movies", "ViolenceSeverity", "INTEGER NOT NULL DEFAULT 0"),
             ("Movies", "ParentsGuideFetchedUtc", "TEXT NULL"),
-            ("Movies", "SourceId", "TEXT NULL")
+            ("Movies", "SourceId", "TEXT NULL"),
+            ("Movies", "TmdbId", "TEXT NULL"),
+            ("Movies", "TrailerUrl", "TEXT NULL")
         ];
 
         var connection = db.Database.GetDbConnection();

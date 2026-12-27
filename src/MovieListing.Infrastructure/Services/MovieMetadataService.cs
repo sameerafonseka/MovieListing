@@ -559,6 +559,14 @@ public sealed class MovieMetadataService(
             metadata.ImdbId = posterImdbId;
         }
 
+        // OMDb, IMDb and films.lk supply only name lists. Enrich those matches from TMDB by the film's
+        // IMDb ID so credits gain characters, billing order and key crew, and the trailer is saved too.
+        // TMDB matches already have all of it.
+        if (targetSource != MetadataSource.Tmdb)
+        {
+            await EnrichFromTmdbAsync(metadata, movie, ct).ConfigureAwait(false);
+        }
+
         // OMDb can return imdbRating "N/A" even when IMDb has a rating (for example "A Song for Imogene").
         // Fill the missing rating and vote count directly from IMDb when it has an IMDb ID.
         ImdbTitleFacts? imdbFacts = null;
@@ -846,6 +854,196 @@ public sealed class MovieMetadataService(
 
         return fetchResult;
     }
+
+    public async Task<TrailerLookupResult> GetTrailerAsync(Guid movieId, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var movie = await db.Movies.AsNoTracking().FirstOrDefaultAsync(m => m.Id == movieId, ct).ConfigureAwait(false);
+        if (movie is null)
+        {
+            return TrailerLookupResult.Unavailable("This film is no longer in the library.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(movie.TrailerUrl))
+        {
+            return TrailerLookupResult.Available(movie.TrailerUrl);
+        }
+
+        string? credential;
+        try
+        {
+            credential = await settings.GetTmdbCredentialAsync(ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Could not read the TMDB credential while looking up a trailer for {MovieId}.", movieId);
+            credential = null;
+        }
+
+        if (string.IsNullOrWhiteSpace(credential))
+        {
+            return TrailerLookupResult.Unavailable("Add a TMDB API key or read access token in Settings to look up trailers.");
+        }
+
+        try
+        {
+            var tmdbId = ResolveStoredTmdbId(movie);
+            if (tmdbId is null && ImdbReference.TryParseImdbId(movie.ImdbId, out var imdbId))
+            {
+                tmdbId = await tmdb.FindMovieIdByImdbIdAsync(credential, imdbId, ct).ConfigureAwait(false);
+            }
+
+            if (string.IsNullOrWhiteSpace(tmdbId))
+            {
+                var results = await tmdb.SearchAsync(credential, movie.Title, movie.Year, ct).ConfigureAwait(false);
+                tmdbId = results.FirstOrDefault()?.TmdbId;
+            }
+
+            if (string.IsNullOrWhiteSpace(tmdbId))
+            {
+                return TrailerLookupResult.Unavailable("No TMDB match was found for this film.");
+            }
+
+            var trailerUrl = await tmdb.GetTrailerUrlAsync(credential, tmdbId, ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(trailerUrl))
+            {
+                return TrailerLookupResult.Unavailable("TMDB has no trailer for this film.");
+            }
+
+            await db.Movies
+                .Where(m => m.Id == movieId)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(m => m.TmdbId, tmdbId)
+                    .SetProperty(m => m.TrailerUrl, trailerUrl), ct)
+                .ConfigureAwait(false);
+            return TrailerLookupResult.Available(trailerUrl);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (TmdbException ex)
+        {
+            logger.LogWarning(ex, "TMDB trailer lookup failed for {MovieId}.", movieId);
+            return TrailerLookupResult.Unavailable(FriendlyTmdbMessage(ex));
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "TMDB trailer lookup failed for {MovieId}.", movieId);
+            return TrailerLookupResult.Unavailable("The trailer could not be looked up right now.");
+        }
+    }
+
+    private static string? ResolveStoredTmdbId(Movie movie)
+    {
+        if (TmdbReference.TryParseMovieId(movie.TmdbId, out var stored))
+        {
+            return stored;
+        }
+
+        return MetadataSources.FromStoredName(movie.Source) == MetadataSource.Tmdb &&
+               TmdbReference.TryParseMovieId(movie.SourceId, out var sourceId)
+            ? sourceId
+            : null;
+    }
+
+    /// <summary>
+    /// Merges TMDB's richer metadata (full credits with characters and billing order, key crew, tagline,
+    /// trailer and TMDB ID) into a match made from another source, resolving TMDB by the film's IMDb ID.
+    /// Missing keys and TMDB failures are logged and ignored so the primary match still succeeds.
+    /// </summary>
+    private async Task EnrichFromTmdbAsync(MovieMetadata metadata, Movie movie, CancellationToken ct)
+    {
+        if (!ImdbReference.TryParseImdbId(metadata.ImdbId, out var imdbId))
+        {
+            return;
+        }
+
+        try
+        {
+            var credential = await settings.GetTmdbCredentialAsync(ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(credential))
+            {
+                return;
+            }
+
+            var tmdbId = await tmdb.FindMovieIdByImdbIdAsync(credential, imdbId, ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(tmdbId))
+            {
+                return;
+            }
+
+            var detail = await tmdb.GetByTmdbIdAsync(credential, tmdbId, ct).ConfigureAwait(false);
+            MergeTmdbMetadata(metadata, detail);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "TMDB enrichment failed for {MovieId} ({ImdbId}).", movie.Id, imdbId);
+        }
+    }
+
+    private static void MergeTmdbMetadata(MovieMetadata metadata, TmdbMovie tmdb)
+    {
+        if (!string.IsNullOrWhiteSpace(tmdb.TrailerUrl))
+        {
+            metadata.TrailerUrl = tmdb.TrailerUrl.Trim();
+        }
+
+        if (!string.IsNullOrWhiteSpace(tmdb.TmdbId))
+        {
+            metadata.TmdbId = tmdb.TmdbId.Trim();
+        }
+
+        metadata.RuntimeMinutes ??= tmdb.RuntimeMinutes;
+        metadata.Premiered ??= tmdb.Released;
+        metadata.Year ??= tmdb.Released?.Year;
+
+        if (string.IsNullOrWhiteSpace(metadata.Tagline)) metadata.Tagline = CleanOptional(tmdb.Tagline);
+        if (string.IsNullOrWhiteSpace(metadata.Plot)) metadata.Plot = CleanOptional(tmdb.Plot);
+        if (string.IsNullOrWhiteSpace(metadata.OriginalTitle)) metadata.OriginalTitle = CleanOptional(tmdb.OriginalTitle);
+        if (string.IsNullOrWhiteSpace(metadata.Language)) metadata.Language = CleanOptional(tmdb.Language);
+        if (string.IsNullOrWhiteSpace(metadata.Country)) metadata.Country = CleanOptional(tmdb.Country);
+
+        if (string.IsNullOrWhiteSpace(metadata.RatedRaw))
+        {
+            metadata.RatedRaw = CleanOptional(tmdb.RatedRaw);
+        }
+
+        if (metadata.ParentalRating == ParentalRating.Unknown)
+        {
+            metadata.ParentalRating = tmdb.ParentalRating;
+        }
+
+        if (metadata.Genres.Count == 0 && tmdb.Genres.Count > 0)
+        {
+            metadata.Genres = tmdb.Genres.ToList();
+        }
+
+        // TMDB credits carry characters, billing order and extra crew. OMDb's name-only credits are
+        // merged in afterwards so anyone TMDB omitted is still credited. OMDb-only actors get no billing
+        // order so they sort after TMDB's billed cast instead of jumping to the top.
+        if (tmdb.Credits.Count > 0)
+        {
+            var merged = new List<PersonCredit>(tmdb.Credits);
+            var hasPrimaryActors = merged.Any(c => c.Role == CreditRole.Actor);
+            foreach (var credit in metadata.Credits)
+            {
+                var incoming = credit.Role == CreditRole.Actor && hasPrimaryActors
+                    ? credit with { Order = null }
+                    : credit;
+                PersonNames.Merge(merged, incoming);
+            }
+
+            metadata.Credits = merged;
+        }
+    }
+
+    private static string? CleanOptional(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
     private async Task<MetadataApplyResult> FetchPosterOnlyAsync(
         Persistence.MovieListingDbContext db,
@@ -1265,6 +1463,8 @@ public sealed class MovieMetadataService(
             ImdbId = tmdb.ImdbId,
             TmdbId = tmdb.TmdbId,
             PosterUrl = tmdb.PosterUrl,
+            Tagline = CleanOptional(tmdb.Tagline),
+            TrailerUrl = CleanOptional(tmdb.TrailerUrl),
             Credits = tmdb.Credits.Count > 0
                 ? tmdb.Credits
                 : PersonNames.FromNameLists(tmdb.Director, tmdb.Writers, tmdb.Actors)

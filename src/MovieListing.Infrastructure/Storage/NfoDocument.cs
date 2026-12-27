@@ -25,6 +25,7 @@ public static class NfoDocument
         AddIfNotEmpty(root, "originaltitle", metadata.OriginalTitle);
         AddIfNotEmpty(root, "plot", metadata.Plot);
         AddIfNotEmpty(root, "tagline", metadata.Tagline);
+        AddIfNotEmpty(root, "trailer", metadata.TrailerUrl);
         AddIfNotEmpty(root, "year", metadata.Year?.ToString(CultureInfo.InvariantCulture));
         AddIfNotEmpty(root, "premiered", metadata.Premiered?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
         AddIfNotEmpty(root, "runtime", metadata.RuntimeMinutes?.ToString(CultureInfo.InvariantCulture));
@@ -217,6 +218,7 @@ public static class NfoDocument
             Country = JoinChildren(root, "country"),
             ImdbId = ParseImdbId(root),
             TmdbId = ParseTmdbId(root),
+            TrailerUrl = ChildValue(root, "trailer"),
             Credits = credits
         };
 

@@ -27,6 +27,8 @@ public sealed record TmdbMovie
     public string? Country { get; init; }
     public string? PosterUrl { get; init; }
     public string? ImdbId { get; init; }
+    public string? Tagline { get; init; }
+    public string? TrailerUrl { get; init; }
     public double? VoteAverage { get; init; }
     public int? VoteCount { get; init; }
 
@@ -82,9 +84,20 @@ public sealed class MovieMetadata
     public double? ImdbRating { get; set; }
     public int? ImdbVotes { get; set; }
     public string? PosterUrl { get; set; }
+    public string? TrailerUrl { get; set; }
 
     /// <summary>Structured people credits. Empty when a source supplied only the name-list strings above.</summary>
     public IReadOnlyList<PersonCredit> Credits { get; set; } = [];
+}
+
+/// <summary>Result of looking up a film's trailer on demand (for films saved before trailers were stored).</summary>
+public sealed record TrailerLookupResult(bool Found, string? TrailerUrl, string Message)
+{
+    public static TrailerLookupResult Available(string trailerUrl) =>
+        new(true, trailerUrl, string.Empty);
+
+    public static TrailerLookupResult Unavailable(string message) =>
+        new(false, null, message);
 }
 
 /// <summary>The subset of IMDb title details MovieListing stores when OMDb has no record for the title.</summary>

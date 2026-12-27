@@ -1,0 +1,368 @@
+@using Microsoft.JSInterop
+@implements IDisposable
+@inject IMovieMetadataService Metadata
+@inject IJSRuntime JS
+
+<div class="modal-layer" role="presentation" @onkeydown="OnKeyDown">
+    <div class="modal-backdrop" @onclick="Close"></div>
+    <section class="modal-card trailer-dialog" role="dialog" aria-modal="true" aria-labelledby="@_titleId">
+        <button type="button" class="icon-btn modal-card__close" aria-label="Close trailer" @onclick="Close">
+            <Icon Name="x" />
+        </button>
+        <h2 id="@_titleId" class="modal-card__title trailer-dialog__title">@_heading</h2>
+
+        @if (_loading)
+        {
+            <div class="trailer-dialog__status" role="status">
+                <span class="spinner" aria-hidden="true"></span>
+                <span>Looking up the trailer…</span>
+            </div>
+        }
+        else if (_key is not null && _fallback)
+        {
+            <div class="trailer-dialog__player">
+                <iframe src="@TrailerReference.GetEmbedUrl(_key)"
+                        title="@($"{_displayTitle} trailer")"
+                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
+                        referrerpolicy="strict-origin-when-cross-origin"
+                        allowfullscreen></iframe>
+            </div>
+        }
+        else if (_key is not null)
+        {
+            <div class="trailer-dialog__player" @ref="_playerBox">
+                <div class="trailer-dialog__mount" @ref="_playerHost"></div>
+
+                @if (!_ready)
+                {
+                    <div class="trailer-dialog__status trailer-dialog__status--overlay" role="status">
+                        <span class="spinner" aria-hidden="true"></span>
+                        <span>Loading trailer…</span>
+                    </div>
+                }
+                else
+                {
+                    @* Transparent click surface over the iframe: toggles play/pause and keeps the pointer away from
+                       YouTube's hover overlay (centre pause icon, title, "More videos"). While paused it shows the
+                       trailer thumbnail so YouTube's paused overlay stays hidden. *@
+                    <div class="trailer-player__surface @(_state != 1 && _state != 3 ? "is-paused" : string.Empty)"
+                         style="@(_state != 1 && _state != 3 ? PosterStyle : null)"
+                         role="button" tabindex="0" aria-label="@(_state == 1 ? "Pause trailer" : "Play trailer")"
+                         @onclick="TogglePlayAsync" @onkeydown="OnSurfaceKeyDown"></div>
+
+                    @if (_state == 3)
+                    {
+                        <div class="trailer-dialog__status trailer-dialog__status--overlay" role="status">
+                            <span class="spinner" aria-hidden="true"></span>
+                        </div>
+                    }
+                }
+
+                <div class="trailer-controls">
+                    <span class="trailer-controls__time">@FormatTime(_current)</span>
+                    <input type="range" class="trailer-controls__seek" aria-label="Seek trailer"
+                           min="0" max="@SeekMax" step="0.1" value="@Math.Min(_current, SeekMax)"
+                           style="@SeekStyle" disabled="@(!_ready || _duration <= 0)" @onchange="SeekAsync" />
+                    <span class="trailer-controls__time">@FormatTime(_duration)</span>
+                    <button type="button" class="trailer-controls__btn"
+                            aria-label="@(_muted ? "Unmute" : "Mute")" @onclick="ToggleMuteAsync">
+                        <Icon Name="@(_muted ? "volume-off" : "volume")" Size="20" />
+                    </button>
+                    <button type="button" class="trailer-controls__btn" aria-label="Fullscreen" @onclick="ToggleFullscreenAsync">
+                        <Icon Name="maximize" Size="18" />
+                    </button>
+                </div>
+            </div>
+        }
+        else
+        {
+            <p class="modal-card__body">@(_message ?? "No trailer is available for this film.")</p>
+            <div class="modal-card__actions">
+                <button type="button" class="btn btn--ghost" @onclick="Close">Close</button>
+                <a class="btn btn--primary" href="@SearchUrl" target="_blank" rel="noopener noreferrer">
+                    <Icon Name="external" Size="15" /> Search on YouTube
+                </a>
+            </div>
+        }
+    </section>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public Movie Movie { get; set; } = null!;
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private readonly string _titleId = $"trailer-{Guid.NewGuid():N}";
+    private readonly string _playerId = $"trailer-player-{Guid.NewGuid():N}";
+    private string _displayTitle = string.Empty;
+    private string _heading = string.Empty;
+    private string? _key;
+    private string? _message;
+    private bool _loading = true;
+    private bool _disposed;
+    private bool _fallback;
+    private bool _ready;
+    private bool _playerStarted;
+    private bool _muted;
+    private int _state = -1;
+    private double _current;
+    private double _duration;
+    private ElementReference _playerHost;
+    private ElementReference _playerBox;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<TrailerDialog>? _dotNetRef;
+
+    private double SeekMax => Math.Max(1, _duration);
+
+    private string SeekStyle
+    {
+        get
+        {
+            var percent = _duration > 0 ? Math.Clamp(_current / _duration * 100, 0, 100) : 0;
+            return $"--seek-progress: {percent.ToString("0.##", CultureInfo.InvariantCulture)}%;";
+        }
+    }
+
+    private string SearchUrl => TrailerReference.GetYouTubeSearchUrl(_displayTitle, Movie.Year);
+
+    private string PosterStyle => _key is null
+        ? string.Empty
+        : $"background-image: url('https://i.ytimg.com/vi/{_key}/maxresdefault.jpg'), url('https://i.ytimg.com/vi/{_key}/hqdefault.jpg');";
+
+    protected override async Task OnInitializedAsync()
+    {
+        _displayTitle = MovieTitleFormatter.Format(Movie);
+        _heading = Movie.Year is { } year ? $"{_displayTitle} ({year}) Trailer" : $"{_displayTitle} Trailer";
+        if (TrailerReference.TryGetYouTubeKey(Movie.TrailerUrl, out var storedKey))
+        {
+            _key = storedKey;
+            _loading = false;
+            return;
+        }
+
+        try
+        {
+            var result = await Metadata.GetTrailerAsync(Movie.Id);
+            if (_disposed) return;
+            if (result.Found && TrailerReference.TryGetYouTubeKey(result.TrailerUrl, out var key))
+            {
+                _key = key;
+            }
+            else
+            {
+                _message = result.Found ? "This trailer link can't be played here." : result.Message;
+            }
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed)
+            {
+                _message = "The trailer could not be looked up. " + ex.Message;
+            }
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_disposed || _key is null || _playerStarted || _fallback)
+        {
+            return;
+        }
+
+        _playerStarted = true;
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>(
+                "import", "./_content/MovieListing.UI/js/trailer-player.js");
+            _dotNetRef = DotNetObjectReference.Create(this);
+            await _module.InvokeVoidAsync("create", _playerId, _playerHost, _key, _dotNetRef);
+        }
+        catch (Exception)
+        {
+            if (_disposed) return;
+            _fallback = true;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    [JSInvokable]
+    public void OnPlayerReady(double duration)
+    {
+        _ready = true;
+        if (double.IsFinite(duration) && duration > 0)
+        {
+            _duration = duration;
+        }
+
+        InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public void OnPlayerStateChanged(int state)
+    {
+        _state = state;
+        InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public void OnTimeUpdate(double current, double duration)
+    {
+        if (double.IsFinite(duration) && duration > 0)
+        {
+            _duration = duration;
+        }
+
+        if (double.IsFinite(current) && current >= 0)
+        {
+            _current = current;
+        }
+
+        InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public void OnPlayerError(int code)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _fallback = true;
+        InvokeAsync(StateHasChanged);
+    }
+
+    private async Task TogglePlayAsync()
+    {
+        if (_module is null || !_ready)
+        {
+            return;
+        }
+
+        try
+        {
+            await _module.InvokeVoidAsync("togglePlay", _playerId);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private async Task OnSurfaceKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key is " " or "Enter" or "Spacebar")
+        {
+            await TogglePlayAsync();
+        }
+    }
+
+    private async Task SeekAsync(ChangeEventArgs args)
+    {
+        if (_module is null || !_ready)
+        {
+            return;
+        }
+
+        if (!double.TryParse(args.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var seconds))
+        {
+            return;
+        }
+
+        _current = Math.Clamp(seconds, 0, _duration > 0 ? _duration : seconds);
+        try
+        {
+            await _module.InvokeVoidAsync("seekTo", _playerId, _current);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private async Task ToggleMuteAsync()
+    {
+        if (_module is null || !_ready)
+        {
+            return;
+        }
+
+        try
+        {
+            _muted = await _module.InvokeAsync<bool>("toggleMute", _playerId);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private async Task ToggleFullscreenAsync()
+    {
+        if (_module is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _module.InvokeVoidAsync("toggleFullscreen", _playerBox);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    private static string FormatTime(double seconds)
+    {
+        if (!double.IsFinite(seconds) || seconds < 0)
+        {
+            seconds = 0;
+        }
+
+        var total = (int)Math.Floor(seconds);
+        var hours = total / 3600;
+        var minutes = total % 3600 / 60;
+        var secs = total % 60;
+        return hours > 0 ? $"{hours}:{minutes:00}:{secs:00}" : $"{minutes}:{secs:00}";
+    }
+
+    private async Task Close()
+    {
+        await OnClose.InvokeAsync();
+    }
+
+    private async Task OnKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key == "Escape")
+        {
+            await Close();
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _ = CleanupAsync();
+    }
+
+    private async Task CleanupAsync()
+    {
+        try
+        {
+            if (_module is not null)
+            {
+                await _module.InvokeVoidAsync("destroy", _playerId);
+                await _module.DisposeAsync();
+            }
+        }
+        catch (Exception)
+        {
+            // The circuit may already be gone while the dialog is closing.
+        }
+        finally
+        {
+            _dotNetRef?.Dispose();
+        }
+    }
+}

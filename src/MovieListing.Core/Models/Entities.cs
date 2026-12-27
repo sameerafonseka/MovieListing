@@ -50,6 +50,8 @@ public sealed class Movie
     public DateTime? ParentsGuideFetchedUtc { get; set; }
     public string? Awards { get; set; }
     public string? ImdbId { get; set; }
+    public string? TmdbId { get; set; }
+    public string? TrailerUrl { get; set; }
     public double? ImdbRating { get; set; }
     public int? ImdbVotes { get; set; }
     public string? PosterFileName { get; set; }

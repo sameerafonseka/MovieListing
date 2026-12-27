@@ -83,7 +83,7 @@ public sealed class TmdbClient(HttpClient http) : ITmdbClient
         var query = new List<KeyValuePair<string, string>>
         {
             new("language", "en-US"),
-            new("append_to_response", "credits,external_ids,release_dates")
+            new("append_to_response", "credits,external_ids,release_dates,videos")
         };
 
         using var document = await GetJsonAsync(credential, $"movie/{id}", query, ct).ConfigureAwait(false);
@@ -116,14 +116,66 @@ public sealed class TmdbClient(HttpClient http) : ITmdbClient
             Writers = CleanValue(writers),
             Actors = CleanValue(actors),
             Plot = CleanValue(GetString(root, "overview")),
+            Tagline = CleanValue(GetString(root, "tagline")),
             Language = ParseLanguages(root),
             Country = JoinNames(root, "production_countries"),
             PosterUrl = BuildPosterUrl(GetString(root, "poster_path")),
             ImdbId = ParseImdbId(root),
+            TrailerUrl = ParseTrailerUrl(root),
             VoteAverage = ParseDouble(root, "vote_average"),
             VoteCount = ParseInt(root, "vote_count"),
             Credits = credits
         };
+    }
+
+    public async Task<string?> FindMovieIdByImdbIdAsync(string credential, string imdbId, CancellationToken ct = default)
+    {
+        var id = imdbId?.Trim() ?? string.Empty;
+        if (!ImdbReference.IsValidImdbId(id))
+        {
+            return null;
+        }
+
+        var query = new List<KeyValuePair<string, string>>
+        {
+            new("external_source", "imdb_id"),
+            new("language", "en-US")
+        };
+
+        using var document = await GetJsonAsync(credential, $"find/{Uri.EscapeDataString(id)}", query, ct).ConfigureAwait(false);
+        if (!document.RootElement.TryGetProperty("movie_results", out var results) || results.ValueKind != JsonValueKind.Array)
+        {
+            return null;
+        }
+
+        foreach (var item in results.EnumerateArray())
+        {
+            var tmdbId = GetId(item, "id");
+            if (!string.IsNullOrWhiteSpace(tmdbId))
+            {
+                return tmdbId;
+            }
+        }
+
+        return null;
+    }
+
+    public async Task<string?> GetTrailerUrlAsync(string credential, string tmdbId, CancellationToken ct = default)
+    {
+        var id = tmdbId?.Trim() ?? string.Empty;
+        if (id.Length == 0 || !id.All(char.IsAsciiDigit))
+        {
+            return null;
+        }
+
+        using var document = await GetJsonAsync(
+            credential,
+            $"movie/{id}/videos",
+            [new KeyValuePair<string, string>("language", "en-US")],
+            ct).ConfigureAwait(false);
+        return document.RootElement.TryGetProperty("results", out var results) && results.ValueKind == JsonValueKind.Array
+            ? PickYouTubeTrailer(results)
+            : null;
     }
 
     public async Task<TmdbTestResult> TestCredentialAsync(string credential, CancellationToken ct = default)
@@ -462,6 +514,63 @@ public sealed class TmdbClient(HttpClient http) : ITmdbClient
 
         var imdbId = GetString(externalIds, "imdb_id");
         return ImdbReference.IsValidImdbId(imdbId) ? imdbId : null;
+    }
+
+    private static string? ParseTrailerUrl(JsonElement root)
+    {
+        if (!root.TryGetProperty("videos", out var videos) || videos.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+
+        return videos.TryGetProperty("results", out var results) && results.ValueKind == JsonValueKind.Array
+            ? PickYouTubeTrailer(results)
+            : null;
+    }
+
+    /// <summary>
+    /// Chooses the best YouTube trailer from a TMDB videos results array: official trailer first,
+    /// then any trailer, then teaser/clip; English is preferred within the same kind.
+    /// </summary>
+    private static string? PickYouTubeTrailer(JsonElement results)
+    {
+        string? bestKey = null;
+        var bestScore = int.MaxValue;
+        foreach (var video in results.EnumerateArray())
+        {
+            if (!string.Equals(GetString(video, "site"), "YouTube", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var key = GetString(video, "key");
+            if (!TrailerReference.IsValidYouTubeKey(key))
+            {
+                continue;
+            }
+
+            var type = GetString(video, "type") ?? string.Empty;
+            var typeRank = type.Equals("Trailer", StringComparison.OrdinalIgnoreCase) ? 0
+                : type.Equals("Teaser", StringComparison.OrdinalIgnoreCase) ? 1
+                : type.Equals("Clip", StringComparison.OrdinalIgnoreCase) ? 2
+                : -1;
+            if (typeRank < 0)
+            {
+                continue;
+            }
+
+            var officialRank = video.TryGetProperty("official", out var official) && official.ValueKind == JsonValueKind.True ? 0 : 1;
+            var language = GetString(video, "iso_639_1") ?? string.Empty;
+            var languageRank = language.Equals("en", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
+            var score = typeRank * 100 + officialRank * 10 + languageRank;
+            if (score < bestScore)
+            {
+                bestScore = score;
+                bestKey = key!.Trim();
+            }
+        }
+
+        return bestKey is null ? null : TrailerReference.GetWatchUrl(bestKey);
     }
 
     private static string? BuildPosterUrl(string? posterPath)
