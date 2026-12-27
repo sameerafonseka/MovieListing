@@ -16,6 +16,7 @@ A local-only film catalog for Windows, built with Blazor Server and .NET 10. Poi
 - Matches from TMDB or films.lk save their provider ID in `.movievault/movie.json` (TMDB also writes a standard `tmdb` unique ID into `movie.nfo`), so **Refresh details** keeps using the same source instead of searching OMDb again.
 - If a poster URL is missing or returns an error such as 404, MovieListing retries with the film's primary IMDb image (when it has an IMDb ID), then falls back to films.lk for Sinhala films. films.lk posters are saved without their white films.lk footer strip. A missing IMDb rating/vote count is also filled from IMDb when OMDb returns `N/A`; refresh an already-saved film to backfill it.
 - Existing `movie.nfo` or `poster.jpg` files are backed up to `.movievault/backups/<timestamp>/` before being replaced during a fetch, so nothing is deleted. Films from an earlier version still marked **Needs a file decision** are picked up on the next **Scan & fetch info**. Choosing **Use existing files** keeps the pre-existing files instead.
+- **Play:** the film page has a **Play** button. In **Settings → Playback**, choose whether films play in MovieListing's built-in in-app player (default) or open in the default Windows player (Films & TV, VLC, or whatever is associated with the file type). In-app playback streams the file from disk with seeking and fullscreen. Browsers can play MP4 (H.264/AAC), WebM and some MOV/M4V files, so MKV, AVI, WMV, MPEG, TS and other containers open in the default Windows player automatically with a note explaining why. If in-app playback fails for a codec the browser can't decode (such as HEVC), the player dialog offers **Open in default Windows player**. A missing file shows an inline error suggesting a library rescan.
 - **Watch trailer:** the film page has a **Watch trailer** button that plays the film's YouTube trailer in a dialog (with a *Watch on YouTube* link, or a *Search on YouTube* fallback when no trailer is found). Trailers come from TMDB: the trailer URL is saved in `movie.nfo` (`<trailer>`) and the catalog, and looked up on first click for films matched before trailers existed. When a TMDB key is configured, OMDb- and IMDb-matched films are also enriched by IMDb ID through TMDB on **Fix match** and every **Refresh details**/fetch: the trailer, TMDB ID, tagline and TMDB's richer credits (cast with characters and billing order, plus producer, composer, cinematographer and editor) are merged in, while OMDb stays the source for its own fields (title, plot, rating, poster). TMDB failures never fail the OMDb match.
 - Refresh or re-fetch individual films from the detail page.
 - Remove an individual film from MovieListing's index from its detail page. Removal applies to every library and leaves the folder, video, `movie.nfo`, poster and backups on disk untouched; the next library scan discovers the folder again.
@@ -29,7 +30,7 @@ A local-only film catalog for Windows, built with Blazor Server and .NET 10. Poi
 - Optional: a TMDB API key (v3) or API Read Access Token (v4) to use TMDB in Fix match, to look up trailers, and to enrich OMDb/IMDb matches with TMDB credits and the trailer: <https://www.themoviedb.org/settings/api>. films.lk in Fix match needs no key; without a TMDB key the trailer dialog offers a YouTube search link instead.
 - To build the desktop host: the .NET MAUI Windows workload (`dotnet workload install maui-windows`). Running the published desktop app also requires the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) (already present on Windows 11).
 
-No streaming or playback is included. The web app listens only on `http://127.0.0.1:5187` and has no accounts or network sharing.
+In-app playback streams video only to the player inside MovieListing (the web host serves it over its loopback address, and the desktop app answers it in-process). The web app listens only on `http://127.0.0.1:5187` and has no accounts or network sharing.
 
 ## Run
 
@@ -112,7 +113,7 @@ $env:MovieListing__AppDataDirectory = 'D:\Somewhere\MovieListingData'
 $env:MovieListing__DefaultLibraryPath = 'E:\Movies'
 ```
 
-- **App data** defaults to `%LOCALAPPDATA%\MovieListing` and holds `catalog.db` (the SQLite index) and `settings.json` (the encrypted OMDb and TMDB keys).
+- **App data** defaults to `%LOCALAPPDATA%\MovieListing` and holds `catalog.db` (the SQLite index) and `settings.json` (the encrypted OMDb and TMDB keys and the playback setting).
 - Existing catalogs are upgraded automatically on startup: folders already configured are moved into a default library named **Movies**, and new indexes allow folders to be shared between libraries. People and credits are added too and backfilled from each film's already-saved director, writer and cast names, so no re-fetch is needed; characters, billing order and extra crew roles arrive when a film is refreshed or matched with TMDB.
 - API keys are encrypted with Windows DPAPI for the current Windows user.
 - Library folders and the catalog index can be rebuilt from the files saved in film folders.

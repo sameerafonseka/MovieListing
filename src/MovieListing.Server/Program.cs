@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using MovieListing.Core.Models;
 using MovieListing.Core.Services;
+using MovieListing.Core.Utilities;
 using MovieListing.Infrastructure;
 using MovieListing.Server;
 using MovieListing.Server.Components;
@@ -19,6 +20,7 @@ builder.Services.AddMovieListing(options =>
 });
 builder.Services.AddScoped<LibraryViewState>();
 builder.Services.AddSingleton<IPosterUrlProvider, ServerPosterUrlProvider>();
+builder.Services.AddSingleton<IVideoStreamUrlProvider, ServerVideoStreamUrlProvider>();
 
 var app = builder.Build();
 
@@ -54,6 +56,20 @@ app.MapGet("/posters/{id:guid}", async (Guid id, HttpContext context, IMovieCata
     context.Response.Headers.CacheControl = "private, max-age=300";
     return Results.File(posterPath, contentType);
 }).WithName("MoviePoster");
+
+// Films are streamed through a narrow endpoint with HTTP range support so the in-app player can seek.
+app.MapGet("/videos/{id:guid}", async (Guid id, HttpContext context, IMovieCatalogService catalog) =>
+{
+    var movie = await catalog.GetMovieAsync(id, context.RequestAborted);
+    var videoPath = movie is null ? null : VideoFiles.ResolvePlayablePath(movie.FolderPath, movie.VideoFilePath);
+    if (videoPath is null)
+    {
+        return Results.NotFound();
+    }
+
+    context.Response.Headers.CacheControl = "private, no-store";
+    return Results.File(videoPath, VideoFiles.GetContentType(videoPath), enableRangeProcessing: true);
+}).WithName("MovieVideo");
 
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode()

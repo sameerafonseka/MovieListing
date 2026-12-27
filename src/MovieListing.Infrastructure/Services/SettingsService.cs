@@ -2,6 +2,7 @@ using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using MovieListing.Core.Models;
 using MovieListing.Core.Services;
@@ -13,7 +14,11 @@ public sealed class SettingsService : ISettingsService
 {
     private static readonly byte[] OmdbEntropy = "MovieListing.OMDb.v1"u8.ToArray();
     private static readonly byte[] TmdbEntropy = "MovieListing.TMDB.v1"u8.ToArray();
-    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        WriteIndented = true,
+        Converters = { new JsonStringEnumConverter() }
+    };
 
     private readonly MovieListingOptions _options;
     private readonly ILogger<SettingsService> _logger;
@@ -100,6 +105,34 @@ public sealed class SettingsService : ISettingsService
         {
             var file = ReadFile() ?? new SettingsFile();
             file.TmdbCredentialProtected = Protect(credential, TmdbEntropy);
+            await WriteFileAsync(file, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task<PlaybackMode> GetPlaybackModeAsync(CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return ReadFile()?.PlaybackMode ?? PlaybackMode.InBrowser;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    public async Task SavePlaybackModeAsync(PlaybackMode mode, CancellationToken ct = default)
+    {
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var file = ReadFile() ?? new SettingsFile();
+            file.PlaybackMode = mode;
             await WriteFileAsync(file, ct).ConfigureAwait(false);
         }
         finally
@@ -200,5 +233,6 @@ public sealed class SettingsService : ISettingsService
     {
         public string? ApiKeyProtected { get; set; }
         public string? TmdbCredentialProtected { get; set; }
+        public PlaybackMode? PlaybackMode { get; set; }
     }
 }

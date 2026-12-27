@@ -5,6 +5,8 @@
 @inject ILibraryJobService Jobs
 @inject IFileSystemService FileSystem
 @inject IPosterUrlProvider PosterUrls
+@inject IVideoStreamUrlProvider VideoUrls
+@inject ISettingsService AppSettings
 @inject IPlaylistService Playlists
 @inject NavigationManager Navigation
 
@@ -131,7 +133,10 @@ else
             }
 
             <div class="detail-actions">
-                <button type="button" class="btn btn--primary" @onclick="() => _trailerOpen = true" disabled="@busy">
+                <button type="button" class="btn btn--primary" @onclick="PlayMovieAsync" disabled="@busy">
+                    <Icon Name="play" Size="17" /> Play
+                </button>
+                <button type="button" class="btn btn--secondary" @onclick="() => _trailerOpen = true" disabled="@busy">
                     <Icon Name="play" Size="17" /> Watch trailer
                 </button>
                 @if (movie.NfoKeptExternal)
@@ -403,6 +408,11 @@ else
         </section>
     </div>
 
+    @if (_videoOpen)
+    {
+        <VideoPlayerDialog Movie="movie" VideoUrl="@VideoUrls.GetVideoStreamUrl(movie.Id)" OnClose="() => _videoOpen = false" />
+    }
+
     @if (_trailerOpen)
     {
         <TrailerDialog Movie="movie" OnClose="() => _trailerOpen = false" />
@@ -480,6 +490,7 @@ else
     private LibraryJobSnapshot _job = new();
     private bool _loading = true;
     private bool _notFound;
+    private bool _videoOpen;
     private bool _trailerOpen;
     private bool _fixOpen;
     private bool _playlistPickerOpen;
@@ -561,6 +572,7 @@ else
         _loadedId = Id;
         _message = null;
         _error = null;
+        _videoOpen = false;
         _trailerOpen = false;
         _fixOpen = false;
         _playlistPickerOpen = false;
@@ -825,6 +837,60 @@ else
                 ? result.Message
                 : $"{result.Message} {result.Notice}";
         }
+    }
+
+    private async Task PlayMovieAsync()
+    {
+        if (_movie is null || IsBusy) return;
+        _message = null;
+        _error = null;
+        var movie = _movie;
+
+        PlaybackMode mode;
+        try
+        {
+            mode = await AppSettings.GetPlaybackModeAsync();
+        }
+        catch (Exception)
+        {
+            mode = PlaybackMode.InBrowser;
+        }
+
+        if (mode == PlaybackMode.InBrowser)
+        {
+            var playablePath = VideoFiles.ResolvePlayablePath(movie.FolderPath, movie.VideoFilePath);
+            if (playablePath is null)
+            {
+                _error = "The video file is no longer at its saved location. The folder may have moved or the drive may be unavailable — run Scan & fetch info to refresh the library.";
+                return;
+            }
+
+            if (VideoFiles.IsBrowserPlayable(playablePath))
+            {
+                _videoOpen = true;
+                return;
+            }
+        }
+
+        var result = await FileSystem.OpenVideoAsync(movie.VideoFilePath);
+        if (result == VideoOpenResult.Opened)
+        {
+            if (mode == PlaybackMode.InBrowser)
+            {
+                var extension = Path.GetExtension(movie.VideoFileName).TrimStart('.').ToUpperInvariant();
+                var label = string.IsNullOrWhiteSpace(extension) ? "This video format" : $"{extension} files";
+                _message = $"{label} can't be played in the browser, so the film was opened in your default player.";
+            }
+
+            return;
+        }
+
+        _error = result switch
+        {
+            VideoOpenResult.Missing => "The video file is no longer at its saved location. The folder may have moved or the drive may be unavailable — run Scan & fetch info to refresh the library.",
+            VideoOpenResult.Failed => "Windows couldn't open this video file with its default player. Check that a video player is installed for this file type.",
+            _ => null
+        };
     }
 
     private async Task OpenFolderAsync()

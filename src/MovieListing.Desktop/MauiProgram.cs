@@ -23,6 +23,7 @@ public static class MauiProgram
         // A desktop app has a single view scope for its lifetime (unlike one scope per browser circuit).
         builder.Services.AddSingleton<LibraryViewState>();
         builder.Services.AddSingleton<IPosterUrlProvider, DesktopPosterUrlProvider>();
+        builder.Services.AddSingleton<IVideoStreamUrlProvider, DesktopVideoStreamUrlProvider>();
 
 #if DEBUG
         builder.Services.AddBlazorWebViewDeveloperTools();

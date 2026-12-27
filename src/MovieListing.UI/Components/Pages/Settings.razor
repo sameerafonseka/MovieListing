@@ -316,6 +316,55 @@ else
             </div>
         </section>
 
+        <section class="settings-section" aria-labelledby="playback-heading">
+            <div class="settings-section__intro">
+                <h2 id="playback-heading">Playback</h2>
+                <p>Choose what happens when you press <strong>Play</strong> on a film page.</p>
+                <p>In-app playback streams the file from disk. Browsers can play MP4 (H.264/AAC), WebM and some MOV/M4V files; MKV, AVI, WMV, MPEG, TS and HEVC files open in your default Windows player instead.</p>
+            </div>
+            <div class="settings-section__body">
+                @if (!string.IsNullOrWhiteSpace(_playbackMessage))
+                {
+                    <p class="inline-alert inline-alert--success" role="status"><Icon Name="check" />@_playbackMessage</p>
+                }
+                @if (!string.IsNullOrWhiteSpace(_playbackError))
+                {
+                    <p class="inline-alert inline-alert--error" role="alert"><Icon Name="alert" />@_playbackError</p>
+                }
+
+                <div class="playback-options" role="radiogroup" aria-labelledby="playback-heading">
+                    <button type="button" class="playback-option @(_playbackMode == PlaybackMode.InBrowser ? "is-selected" : string.Empty)"
+                            role="radio" aria-checked="@(_playbackMode == PlaybackMode.InBrowser ? "true" : "false")"
+                            disabled="@_playbackBusy" @onclick="() => SavePlaybackModeAsync(PlaybackMode.InBrowser)">
+                        <span class="playback-option__icon"><Icon Name="play" Size="18" /></span>
+                        <span class="playback-option__copy">
+                            <strong>Play in MovieListing</strong>
+                            <small>Stream the film into the built-in player with a seek bar and fullscreen. Best for MP4, M4V, WebM and MOV files.</small>
+                        </span>
+                        @if (_playbackMode == PlaybackMode.InBrowser)
+                        {
+                            <span class="playback-option__check" aria-hidden="true"><Icon Name="check" Size="16" /></span>
+                        }
+                    </button>
+                    <button type="button" class="playback-option @(_playbackMode == PlaybackMode.DefaultPlayer ? "is-selected" : string.Empty)"
+                            role="radio" aria-checked="@(_playbackMode == PlaybackMode.DefaultPlayer ? "true" : "false")"
+                            disabled="@_playbackBusy" @onclick="() => SavePlaybackModeAsync(PlaybackMode.DefaultPlayer)">
+                        <span class="playback-option__icon"><Icon Name="external" Size="18" /></span>
+                        <span class="playback-option__copy">
+                            <strong>Open in default Windows player</strong>
+                            <small>Hand the video file to whatever player Windows uses for its file type, such as Films &amp; TV or VLC.</small>
+                        </span>
+                        @if (_playbackMode == PlaybackMode.DefaultPlayer)
+                        {
+                            <span class="playback-option__check" aria-hidden="true"><Icon Name="check" Size="16" /></span>
+                        }
+                    </button>
+                </div>
+
+                <p class="settings-footnote">The setting is saved on this PC and applies to both the web and desktop apps.</p>
+            </div>
+        </section>
+
         <section class="settings-section" aria-labelledby="storage-heading">
             <div class="settings-section__intro">
                 <h2 id="storage-heading">What gets saved</h2>
@@ -457,6 +506,11 @@ else
     private bool _tmdbTestSuccess;
     private bool _confirmRemoveTmdbKey;
 
+    private PlaybackMode _playbackMode = PlaybackMode.InBrowser;
+    private bool _playbackBusy;
+    private string? _playbackMessage;
+    private string? _playbackError;
+
     private bool _keyBusy => _savingKey || _testingKey || _clearingKey;
     private bool _tmdbBusy => _savingTmdbKey || _testingTmdbKey || _clearingTmdbKey;
 
@@ -511,9 +565,11 @@ else
         {
             var keyTask = AppSettings.GetOmdbKeyStateAsync();
             var tmdbKeyTask = AppSettings.GetTmdbKeyStateAsync();
+            var playbackTask = AppSettings.GetPlaybackModeAsync();
             await LoadLibrariesAsync();
             _keyState = await keyTask;
             _tmdbKeyState = await tmdbKeyTask;
+            _playbackMode = await playbackTask;
         }
         catch (Exception ex)
         {
@@ -898,6 +954,30 @@ else
         finally
         {
             _clearingTmdbKey = false;
+        }
+    }
+
+    private async Task SavePlaybackModeAsync(PlaybackMode mode)
+    {
+        if (_playbackBusy || _playbackMode == mode) return;
+        _playbackBusy = true;
+        _playbackError = null;
+        _playbackMessage = null;
+        try
+        {
+            await AppSettings.SavePlaybackModeAsync(mode);
+            _playbackMode = mode;
+            _playbackMessage = mode == PlaybackMode.InBrowser
+                ? "Films will play inside MovieListing."
+                : "Films will open in your default Windows player.";
+        }
+        catch (Exception ex)
+        {
+            _playbackError = "The playback setting could not be saved. " + ex.Message;
+        }
+        finally
+        {
+            _playbackBusy = false;
         }
     }
 

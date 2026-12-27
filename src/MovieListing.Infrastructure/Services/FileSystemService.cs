@@ -32,6 +32,35 @@ public sealed class FileSystemService : IFileSystemService
         }
     }
 
+    public Task<VideoOpenResult> OpenVideoAsync(string videoFilePath)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(videoFilePath) || !File.Exists(videoFilePath))
+            {
+                return Task.FromResult(VideoOpenResult.Missing);
+            }
+
+            var extension = Path.GetExtension(videoFilePath);
+            if (!FileConventions.VideoExtensions.Contains(extension, StringComparer.OrdinalIgnoreCase))
+            {
+                return Task.FromResult(VideoOpenResult.Failed);
+            }
+
+            var startInfo = new ProcessStartInfo
+            {
+                FileName = videoFilePath,
+                UseShellExecute = true
+            };
+            using var process = Process.Start(startInfo);
+            return Task.FromResult(VideoOpenResult.Opened);
+        }
+        catch
+        {
+            return Task.FromResult(VideoOpenResult.Failed);
+        }
+    }
+
     private static FolderBrowseResult Browse(string? path)
     {
         var drives = new List<string>();

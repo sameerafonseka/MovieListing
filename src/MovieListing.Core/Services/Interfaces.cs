@@ -14,6 +14,8 @@ public interface ISettingsService
     Task<TmdbKeyState> GetTmdbKeyStateAsync(CancellationToken ct = default);
     Task<string?> GetTmdbCredentialAsync(CancellationToken ct = default);
     Task SaveTmdbCredentialAsync(string? credential, CancellationToken ct = default);
+    Task<PlaybackMode> GetPlaybackModeAsync(CancellationToken ct = default);
+    Task SavePlaybackModeAsync(PlaybackMode mode, CancellationToken ct = default);
 }
 
 public interface ILibraryService
@@ -129,10 +131,19 @@ public interface IFileSystemService
 {
     Task<FolderBrowseResult> BrowseAsync(string? path, CancellationToken ct = default);
     Task<bool> OpenFolderInExplorerAsync(string folderPath);
+
+    /// <summary>Opens a film's video file with the default Windows player for its file type.</summary>
+    Task<VideoOpenResult> OpenVideoAsync(string videoFilePath);
 }
 
 /// <summary>Host-specific URL for poster images. The web host streams through a local endpoint; a hybrid host can use its own image route.</summary>
 public interface IPosterUrlProvider
 {
     string GetPosterUrl(Guid movieId, string posterFileName, DateTime? version);
+}
+
+/// <summary>Host-specific URL for streaming a film's video file to the in-app player.</summary>
+public interface IVideoStreamUrlProvider
+{
+    string GetVideoStreamUrl(Guid movieId);
 }

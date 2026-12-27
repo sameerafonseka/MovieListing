@@ -81,3 +81,18 @@ public enum MetadataSource
     FilmsLk = 2,
     Imdb = 3
 }
+
+/// <summary>Outcome of asking Windows to open a film's video file with its default player.</summary>
+public enum VideoOpenResult
+{
+    Opened = 0,
+    Missing = 1,
+    Failed = 2
+}
+
+/// <summary>How the Play button on a film page plays the film.</summary>
+public enum PlaybackMode
+{
+    InBrowser = 0,
+    DefaultPlayer = 1
+}

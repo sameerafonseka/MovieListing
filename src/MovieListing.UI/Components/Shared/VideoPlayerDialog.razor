@@ -1,0 +1,209 @@
+@using Microsoft.JSInterop
+@implements IDisposable
+@inject IFileSystemService FileSystem
+@inject IJSRuntime JS
+
+<div class="modal-layer" role="presentation" @onkeydown="OnKeyDown">
+    <div class="modal-backdrop" @onclick="Close"></div>
+    <section class="modal-card video-dialog" role="dialog" aria-modal="true" aria-labelledby="@_titleId">
+        <button type="button" class="icon-btn modal-card__close" aria-label="Close player" @onclick="Close">
+            <Icon Name="x" />
+        </button>
+        <h2 id="@_titleId" class="modal-card__title video-dialog__title">@_heading</h2>
+
+        @if (_failed)
+        {
+            <p class="modal-card__body">@_errorMessage</p>
+            @if (!string.IsNullOrWhiteSpace(_fallbackError))
+            {
+                <p class="inline-alert inline-alert--error video-dialog__alert" role="alert">
+                    <Icon Name="alert" /><span>@_fallbackError</span>
+                </p>
+            }
+            <div class="modal-card__actions">
+                <button type="button" class="btn btn--ghost" @onclick="Close">Close</button>
+                <button type="button" class="btn btn--primary" @onclick="OpenDefaultPlayerAsync" disabled="@_fallbackBusy">
+                    @if (_fallbackBusy)
+                    {
+                        <span class="spinner" aria-hidden="true"></span>
+                        <span>Opening…</span>
+                    }
+                    else
+                    {
+                        <Icon Name="external" Size="16" />
+                        <span>Open in default Windows player</span>
+                    }
+                </button>
+            </div>
+        }
+        else
+        {
+            <div class="video-dialog__player">
+                <video @ref="_videoElement" controls playsinline preload="metadata" src="@VideoUrl"
+                       aria-label="@($"{_displayTitle} video player")">
+                    Your browser can't play this video.
+                </video>
+                @if (_loading)
+                {
+                    <div class="video-dialog__status" role="status">
+                        <span class="spinner" aria-hidden="true"></span>
+                        <span>Opening film…</span>
+                    </div>
+                }
+            </div>
+        }
+    </section>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public Movie Movie { get; set; } = null!;
+    [Parameter, EditorRequired] public string VideoUrl { get; set; } = null!;
+    [Parameter] public EventCallback OnClose { get; set; }
+
+    private readonly string _titleId = $"video-{Guid.NewGuid():N}";
+    private readonly string _playerId = $"video-player-{Guid.NewGuid():N}";
+    private string _displayTitle = string.Empty;
+    private string _heading = string.Empty;
+    private bool _loading = true;
+    private bool _failed;
+    private string? _errorMessage;
+    private string? _fallbackError;
+    private bool _fallbackBusy;
+    private bool _disposed;
+    private bool _playerStarted;
+    private ElementReference _videoElement;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<VideoPlayerDialog>? _dotNetRef;
+
+    protected override void OnInitialized()
+    {
+        _displayTitle = MovieTitleFormatter.Format(Movie);
+        _heading = Movie.Year is { } year ? $"{_displayTitle} ({year})" : _displayTitle;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_disposed || _playerStarted || _failed || string.IsNullOrWhiteSpace(VideoUrl))
+        {
+            return;
+        }
+
+        _playerStarted = true;
+        try
+        {
+            _module = await JS.InvokeAsync<IJSObjectReference>(
+                "import", "./_content/MovieListing.UI/js/video-player.js");
+            _dotNetRef = DotNetObjectReference.Create(this);
+            await _module.InvokeVoidAsync("attach", _playerId, _videoElement, _dotNetRef);
+        }
+        catch (Exception)
+        {
+            if (_disposed) return;
+            ShowError(0);
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    [JSInvokable]
+    public void OnLoading()
+    {
+        if (_disposed) return;
+        _loading = true;
+        InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public void OnReady()
+    {
+        if (_disposed) return;
+        _loading = false;
+        InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public void OnError(int code)
+    {
+        if (_disposed) return;
+        _loading = false;
+        ShowError(code);
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void ShowError(int code)
+    {
+        _failed = true;
+        _errorMessage = code switch
+        {
+            2 => "The film could not be loaded from disk. The file may have moved, or the drive may be unavailable. You can open it in your default Windows player instead.",
+            3 or 4 => "This video format can't be played in the browser. MKV, AVI, WMV and HEVC files often can't be played here. You can open it in your default Windows player instead.",
+            _ => "This film couldn't be played in MovieListing. You can open it in your default Windows player instead."
+        };
+    }
+
+    private async Task OpenDefaultPlayerAsync()
+    {
+        if (_fallbackBusy) return;
+        _fallbackBusy = true;
+        _fallbackError = null;
+        try
+        {
+            var result = await FileSystem.OpenVideoAsync(Movie.VideoFilePath);
+            if (result == VideoOpenResult.Opened)
+            {
+                await Close();
+                return;
+            }
+
+            _fallbackError = result == VideoOpenResult.Missing
+                ? "The video file is no longer at its saved location. Run Scan & fetch info to refresh the library."
+                : "Windows couldn't open this video file with its default player. Check that a video player is installed for this file type.";
+        }
+        catch (Exception ex)
+        {
+            _fallbackError = "Windows couldn't open this video file. " + ex.Message;
+        }
+        finally
+        {
+            _fallbackBusy = false;
+        }
+    }
+
+    private async Task Close()
+    {
+        await OnClose.InvokeAsync();
+    }
+
+    private async Task OnKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key == "Escape")
+        {
+            await Close();
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _ = CleanupAsync();
+    }
+
+    private async Task CleanupAsync()
+    {
+        try
+        {
+            if (_module is not null)
+            {
+                await _module.InvokeVoidAsync("detach", _playerId);
+                await _module.DisposeAsync();
+            }
+        }
+        catch (Exception)
+        {
+            // The circuit may already be gone while the dialog is closing.
+        }
+        finally
+        {
+            _dotNetRef?.Dispose();
+        }
+    }
+}
