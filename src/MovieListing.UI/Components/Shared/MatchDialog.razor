@@ -54,6 +54,17 @@
             </button>
         </form>
 
+        @if (_source == MetadataSource.FilmsLk)
+        {
+            <label class="field match__imdb-field">
+                <span>IMDb link or ID for this film (optional)</span>
+                <input type="text" class="input" @bind="_imdbIdText" @bind:event="oninput"
+                       placeholder="https://www.imdb.com/title/tt0133093/ or tt0133093"
+                       autocomplete="off" spellcheck="false"
+                       title="When set, the poster is taken from IMDb if it has one, and the film page links to IMDb as well as films.lk." />
+            </label>
+        }
+
         <p class="match__helper">
             <Icon Name="info" Size="15" />
             <span>@HelperText</span>
@@ -168,7 +179,9 @@
     private string? _error;
     private MovieCandidate? _conflictCandidate;
     private IReadOnlyList<string> _conflictFiles = [];
+    private string? _conflictImdbReference;
     private bool _replacingConflict;
+    private string _imdbIdText = string.Empty;
 
     private string ConflictDialogBody
     {
@@ -226,7 +239,7 @@
                 case MetadataSource.Tmdb:
                     return "Search TMDB by film title, or paste a TMDB movie ID or link (for example https://www.themoviedb.org/movie/550). Add a free TMDB API key or read access token in Settings to use this source.";
                 case MetadataSource.FilmsLk:
-                    return "Search films.lk by the English or Sinhala title, or paste a films.lk film page link. films.lk needs no API key.";
+                    return "Search films.lk by the English or Sinhala title, or paste a films.lk film page link. films.lk needs no API key. Add an IMDb link or ID above to take the poster (and the IMDb link) from IMDb when it has a poster.";
                 default:
                     return "Search by film title, or paste an IMDb ID (tt…) or an IMDb title URL to jump straight to that film. The year is only used for title searches. If OMDb has no record for that IMDb link, the details available on IMDb are used instead.";
             }
@@ -244,6 +257,7 @@
     {
         _query = Movie.Title;
         _yearText = Movie.Year?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
+        _imdbIdText = Movie.ImdbId ?? string.Empty;
         _source = MetadataSources.FromStoredName(Movie.Source);
         if (_source == MetadataSource.Imdb)
         {
@@ -322,10 +336,42 @@
         }
     }
 
+    /// <summary>Reads the optional IMDb link/ID (used for films.lk matches) and rejects an invalid one.</summary>
+    private bool TryGetImdbReference(MetadataSource source, out string? imdbReference, out string? error)
+    {
+        imdbReference = null;
+        error = null;
+        if (source != MetadataSource.FilmsLk)
+        {
+            return true;
+        }
+
+        var text = _imdbIdText.Trim();
+        if (text.Length == 0)
+        {
+            return true;
+        }
+
+        if (!ImdbReference.TryParseImdbId(text, out _))
+        {
+            error = "That IMDb link isn't a film title. Use an IMDb ID like tt0133093 or a link like https://www.imdb.com/title/tt0133093/.";
+            return false;
+        }
+
+        imdbReference = text;
+        return true;
+    }
+
     private async Task ApplyAsync(MovieCandidate candidate)
     {
         if (_applyingKey is not null || _replacingConflict || _conflictCandidate is not null || IsBlocked)
         {
+            return;
+        }
+
+        if (!TryGetImdbReference(candidate.Source, out var imdbReference, out var imdbError))
+        {
+            _error = imdbError;
             return;
         }
 
@@ -338,7 +384,7 @@
         MetadataApplyResult result;
         try
         {
-            result = await Metadata.FetchAsync(Movie.Id, force: true, candidate.Source, candidate.Key);
+            result = await Metadata.FetchAsync(Movie.Id, force: true, candidate.Source, candidate.Key, imdbReference);
         }
         catch (Exception ex)
         {
@@ -353,6 +399,7 @@
         {
             _conflictCandidate = candidate;
             _conflictFiles = result.ConflictingFiles;
+            _conflictImdbReference = imdbReference;
             _error = null;
             return;
         }
@@ -368,6 +415,7 @@
         }
 
         var candidate = _conflictCandidate;
+        var imdbReference = _conflictImdbReference;
         _replacingConflict = true;
         _error = null;
         StateHasChanged();
@@ -377,7 +425,7 @@
         try
         {
             result = await Metadata.FetchAsync(
-                Movie.Id, force: true, candidate.Source, candidate.Key, replaceExistingFiles: true);
+                Movie.Id, force: true, candidate.Source, candidate.Key, imdbReference, replaceExistingFiles: true);
         }
         catch (Exception ex)
         {
@@ -390,6 +438,7 @@
 
         _conflictCandidate = null;
         _conflictFiles = [];
+        _conflictImdbReference = null;
         if (result.Outcome == FetchOutcome.Conflict)
         {
             _error = result.Message;
@@ -408,6 +457,7 @@
 
         _conflictCandidate = null;
         _conflictFiles = [];
+        _conflictImdbReference = null;
     }
 
     private static string KeyOf(MovieCandidate candidate) => $"{candidate.Source}:{candidate.Key}";

@@ -94,6 +94,13 @@ public interface IMovieMetadataService
 {
     Task<MetadataApplyResult> FetchAsync(Guid movieId, bool force, string? imdbIdOverride = null, CancellationToken ct = default);
     Task<MetadataApplyResult> FetchAsync(Guid movieId, bool force, MetadataSource source, string sourceId, bool replaceExistingFiles = false, CancellationToken ct = default);
+
+    /// <summary>
+    /// Match a film from a source and optionally also match an IMDb ID or link. For a films.lk match the IMDb
+    /// title supplies the poster when IMDb has one and is saved as the film's IMDb ID.
+    /// </summary>
+    Task<MetadataApplyResult> FetchAsync(Guid movieId, bool force, MetadataSource source, string sourceId, string? imdbId, bool replaceExistingFiles = false, CancellationToken ct = default);
+
     Task<IReadOnlyList<MovieCandidate>> SearchAsync(string query, int? year, MetadataSource source = MetadataSource.Omdb, CancellationToken ct = default);
     Task<MetadataApplyResult> ResolveConflictAsync(Guid movieId, ConflictAction action, CancellationToken ct = default);
 }

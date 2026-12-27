@@ -211,7 +211,7 @@ public sealed class MovieMetadataService(
         var selection = string.IsNullOrWhiteSpace(imdbIdOverride)
             ? null
             : new MatchSelection(MetadataSource.Omdb, imdbIdOverride.Trim());
-        return FetchInternalAsync(movieId, force, selection, replaceExistingFiles: false, ct);
+        return FetchInternalAsync(movieId, force, selection, imdbIdForMatch: null, replaceExistingFiles: false, ct);
     }
 
     public Task<MetadataApplyResult> FetchAsync(
@@ -220,18 +220,36 @@ public sealed class MovieMetadataService(
         MetadataSource source,
         string sourceId,
         bool replaceExistingFiles = false,
-        CancellationToken ct = default)
-    {
-        var selection = string.IsNullOrWhiteSpace(sourceId)
-            ? null
-            : new MatchSelection(source, sourceId.Trim());
-        return FetchInternalAsync(movieId, force, selection, replaceExistingFiles, ct);
-    }
+        CancellationToken ct = default) =>
+        FetchInternalAsync(
+            movieId,
+            force,
+            string.IsNullOrWhiteSpace(sourceId) ? null : new MatchSelection(source, sourceId.Trim()),
+            imdbIdForMatch: null,
+            replaceExistingFiles,
+            ct);
+
+    public Task<MetadataApplyResult> FetchAsync(
+        Guid movieId,
+        bool force,
+        MetadataSource source,
+        string sourceId,
+        string? imdbId,
+        bool replaceExistingFiles = false,
+        CancellationToken ct = default) =>
+        FetchInternalAsync(
+            movieId,
+            force,
+            string.IsNullOrWhiteSpace(sourceId) ? null : new MatchSelection(source, sourceId.Trim()),
+            imdbId,
+            replaceExistingFiles,
+            ct);
 
     private async Task<MetadataApplyResult> FetchInternalAsync(
         Guid movieId,
         bool force,
         MatchSelection? manualSelection,
+        string? imdbIdForMatch,
         bool replaceExistingFiles,
         CancellationToken ct)
     {
@@ -244,6 +262,18 @@ public sealed class MovieMetadataService(
         if (movie is null)
         {
             return MetadataApplyResult.Failed("This film is no longer in the library.");
+        }
+
+        string? requestedImdbId = null;
+        if (!string.IsNullOrWhiteSpace(imdbIdForMatch))
+        {
+            if (!ImdbReference.TryParseImdbId(imdbIdForMatch, out var parsedImdbId))
+            {
+                return MetadataApplyResult.Failed(
+                    "That IMDb link isn't a film title. Use an IMDb ID like tt0133093 or a link like https://www.imdb.com/title/tt0133093/.");
+            }
+
+            requestedImdbId = parsedImdbId;
         }
 
         var manual = manualSelection is not null;
@@ -516,6 +546,19 @@ public sealed class MovieMetadataService(
             parentsGuide = await FetchParentsGuideSafeAsync(detail.ImdbId, ct).ConfigureAwait(false);
         }
 
+        // An IMDb link supplied with the match, or the film's existing IMDb ID when re-matching films.lk
+        // details, supplies the IMDb poster when IMDb has one while the details stay with the matched source.
+        var existingImdbId = NormalizeImdbId(movie.ImdbId);
+        var posterImdbId = requestedImdbId
+            ?? (targetSource == MetadataSource.FilmsLk ? existingImdbId : null)
+            ?? NormalizeImdbId(metadata.ImdbId);
+        var preferImdbPoster = requestedImdbId is not null ||
+                               (targetSource == MetadataSource.FilmsLk && existingImdbId is not null);
+        if (!string.IsNullOrWhiteSpace(posterImdbId) && string.IsNullOrWhiteSpace(metadata.ImdbId))
+        {
+            metadata.ImdbId = posterImdbId;
+        }
+
         // OMDb can return imdbRating "N/A" even when IMDb has a rating (for example "A Song for Imogene").
         // Fill the missing rating and vote count directly from IMDb when it has an IMDb ID.
         ImdbTitleFacts? imdbFacts = null;
@@ -545,7 +588,8 @@ public sealed class MovieMetadataService(
         if (!keepExistingPoster)
         {
             var poster = await ResolvePosterAsync(
-                movie, posterUrl, languageForPoster, sourceLabel, metadata.ImdbId, imdbFacts, ct).ConfigureAwait(false);
+                movie, posterUrl, languageForPoster, sourceLabel, metadata.ImdbId, imdbFacts,
+                preferImdbPoster ? posterImdbId : null, ct).ConfigureAwait(false);
             posterBytes = poster.Poster?.Bytes;
             posterExtension = poster.Poster?.Extension;
             notice = poster.Notice;
@@ -728,7 +772,8 @@ public sealed class MovieMetadataService(
                     {
                         var detail = await omdb.GetByImdbIdAsync(apiKey, parsed.ImdbId, ct).ConfigureAwait(false);
                         var resolved = await ResolvePosterAsync(
-                            movie, detail.PosterUrl, detail.Language, MetadataSources.OmdbName, detail.ImdbId, null, ct).ConfigureAwait(false);
+                            movie, detail.PosterUrl, detail.Language, MetadataSources.OmdbName, detail.ImdbId, null,
+                            preferredImdbId: null, ct).ConfigureAwait(false);
                         notice = resolved.Notice;
                         if (resolved.Poster is not null)
                         {
@@ -821,7 +866,8 @@ public sealed class MovieMetadataService(
         }
 
         var resolved = await ResolvePosterAsync(
-            movie, detail.PosterUrl, detail.Language, MetadataSources.OmdbName, detail.ImdbId, null, ct).ConfigureAwait(false);
+            movie, detail.PosterUrl, detail.Language, MetadataSources.OmdbName, detail.ImdbId, null,
+            preferredImdbId: null, ct).ConfigureAwait(false);
         var notice = resolved.Notice;
         if (resolved.Poster is not null)
         {
@@ -909,8 +955,10 @@ public sealed class MovieMetadataService(
     }
 
     /// <summary>
-    /// Downloads the provider's poster, falling back to IMDb when the primary poster URL is missing or
-    /// returns an error, and then to films.lk for Sinhala films without a usable IMDb poster.
+    /// Downloads the poster. When <paramref name="preferredImdbId"/> is set (an IMDb link matched with the film,
+    /// or the film's saved IMDb ID when re-matching films.lk details) the IMDb poster is tried first and the match
+    /// source's poster is the fallback. Otherwise the primary poster is tried first, falling back to IMDb when it
+    /// is missing or fails, and then to films.lk for Sinhala films without a usable IMDb poster.
     /// </summary>
     private async Task<(DownloadedPoster? Poster, string? Notice)> ResolvePosterAsync(
         Movie movie,
@@ -919,8 +967,33 @@ public sealed class MovieMetadataService(
         string sourceLabel,
         string? imdbId,
         ImdbTitleFacts? imdbFacts,
+        string? preferredImdbId,
         CancellationToken ct)
     {
+        string? preferredNotice = null;
+        if (!string.IsNullOrWhiteSpace(preferredImdbId))
+        {
+            var reusableFacts = string.Equals(preferredImdbId, imdbId, StringComparison.OrdinalIgnoreCase) ? imdbFacts : null;
+            var imdbPosterUrl = await ResolveImdbPosterUrlAsync(preferredImdbId, reusableFacts, ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(imdbPosterUrl))
+            {
+                preferredNotice = "IMDb has no poster for that title.";
+            }
+            else
+            {
+                try
+                {
+                    var downloaded = await posterDownloader.DownloadAsync(imdbPosterUrl, ct).ConfigureAwait(false);
+                    return (downloaded, $"Poster saved from IMDb. Details are from {sourceLabel}.");
+                }
+                catch (PosterDownloadException ex)
+                {
+                    logger.LogWarning(ex, "IMDb poster download failed for {MovieId}.", movie.Id);
+                    preferredNotice = "The IMDb poster could not be downloaded.";
+                }
+            }
+        }
+
         string? primaryNotice;
         if (string.IsNullOrWhiteSpace(primaryPosterUrl))
         {
@@ -933,7 +1006,10 @@ public sealed class MovieMetadataService(
             try
             {
                 var downloaded = await posterDownloader.DownloadAsync(primaryPosterUrl, ct).ConfigureAwait(false);
-                return (downloaded, null);
+                var fallbackNotice = preferredNotice is null
+                    ? null
+                    : $"{preferredNotice} The {sourceLabel} poster was saved instead.";
+                return (downloaded, fallbackNotice);
             }
             catch (PosterDownloadException ex)
             {
@@ -942,7 +1018,8 @@ public sealed class MovieMetadataService(
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(imdbId))
+        if (!string.IsNullOrWhiteSpace(imdbId) &&
+            !string.Equals(imdbId, preferredImdbId, StringComparison.OrdinalIgnoreCase))
         {
             try
             {
@@ -994,8 +1071,36 @@ public sealed class MovieMetadataService(
             }
         }
 
-        return (null, primaryNotice);
+        return (null, CombineNotices(preferredNotice, primaryNotice));
     }
+
+    /// <summary>Resolves the poster URL of an IMDb title, trying its title facts first and then its title record.</summary>
+    private async Task<string?> ResolveImdbPosterUrlAsync(string imdbId, ImdbTitleFacts? reusableFacts, CancellationToken ct)
+    {
+        var facts = reusableFacts ?? await FetchImdbFactsSafeAsync(imdbId, ct).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(facts?.PosterUrl))
+        {
+            return facts.PosterUrl;
+        }
+
+        try
+        {
+            var title = await imdbTitleClient.GetTitleAsync(imdbId, ct).ConfigureAwait(false);
+            return string.IsNullOrWhiteSpace(title?.PosterUrl) ? null : title.PosterUrl;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "IMDb title lookup failed for {ImdbId}.", imdbId);
+            return null;
+        }
+    }
+
+    private static string? NormalizeImdbId(string? value) =>
+        ImdbReference.TryParseImdbId(value, out var imdbId) ? imdbId : null;
 
     /// <summary>
     /// OMDb's short search records sometimes omit the poster even when the full title record has one.

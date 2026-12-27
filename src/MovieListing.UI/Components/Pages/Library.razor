@@ -397,7 +397,7 @@ else
 
 @if (_drawerOpen)
 {
-    <FilterDrawer State="View" Genres="_genres" SearchPeople="SearchPeopleForDrawerAsync" OnClose="CloseFilters" OnApply="ApplyFiltersAsync" OnClearAll="ClearAllFromDrawerAsync" />
+    <FilterDrawer State="View" Genres="_genres" OnClose="CloseFilters" OnApply="ApplyFiltersAsync" OnClearAll="ClearAllFromDrawerAsync" />
 }
 
 @if (_deletePlaylistOpen && _playlist is not null)
@@ -1078,9 +1078,6 @@ else
         View.PageSize = LibraryViewState.DefaultPageSize;
         await ReloadResultsAsync();
     }
-
-    private Task<IReadOnlyList<PersonSummary>> SearchPeopleForDrawerAsync(string? term, CancellationToken ct) =>
-        Catalog.SearchPeopleAsync(term, LibraryId, PlaylistId, limit: 24, ct);
 
     private async Task ClearSearchAsync()
     {

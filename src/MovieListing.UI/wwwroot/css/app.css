@@ -2512,6 +2512,14 @@ h1:focus {
     cursor: not-allowed;
 }
 
+.match__imdb-field {
+    margin: 14px 26px 0;
+}
+
+.match__imdb-field .input {
+    width: 100%;
+}
+
 .match__sources {
     display: flex;
     flex-wrap: wrap;
@@ -4616,31 +4624,6 @@ h1:focus {
 
 .filter-chip--person .icon:first-child {
     color: var(--amber);
-}
-
-.people-picker__selected {
-    margin-bottom: 10px;
-}
-
-.people-picker__search {
-    margin-bottom: 10px;
-}
-
-.people-picker__search .input {
-    width: 100%;
-}
-
-.people-picker__option {
-    gap: 8px;
-    height: auto;
-    padding: 6px 12px;
-    text-align: left;
-}
-
-.people-picker__meta {
-    color: var(--dim);
-    font-size: .72rem;
-    font-weight: 400;
 }
 
 .chip__count {

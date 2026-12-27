@@ -48,7 +48,8 @@ internal sealed class TestApp : IAsyncDisposable
         FakeFilmsLkPosterFinder filmsLk,
         FakeImdbTitleFactsClient imdb,
         FakeImdbTitleClient imdbTitles,
-        FakeImdbParentsGuideClient parentsGuide)
+        FakeImdbParentsGuideClient parentsGuide,
+        StubPosterHandler posterHandler)
     {
         Services = services;
         AppDataDirectory = appDataDirectory;
@@ -59,6 +60,7 @@ internal sealed class TestApp : IAsyncDisposable
         Imdb = imdb;
         ImdbTitles = imdbTitles;
         ParentsGuide = parentsGuide;
+        PosterHandler = posterHandler;
     }
 
     public ServiceProvider Services { get; }
@@ -70,6 +72,7 @@ internal sealed class TestApp : IAsyncDisposable
     public FakeImdbTitleFactsClient Imdb { get; }
     public FakeImdbTitleClient ImdbTitles { get; }
     public FakeImdbParentsGuideClient ParentsGuide { get; }
+    public StubPosterHandler PosterHandler { get; }
 
     public static Task<TestApp> CreateAsync(TempDirectory temp) => CreateAsyncWithOmdbAsync(temp, new FakeOmdbClient());
 
@@ -101,7 +104,8 @@ internal sealed class TestApp : IAsyncDisposable
         services.AddSingleton<IImdbTitleClient>(fakeImdbTitles);
         var fakeParentsGuide = new FakeImdbParentsGuideClient();
         services.AddSingleton<IImdbParentsGuideClient>(fakeParentsGuide);
-        services.AddSingleton(new PosterDownloader(new HttpClient(new StubPosterHandler())));
+        var posterHandler = new StubPosterHandler();
+        services.AddSingleton(new PosterDownloader(new HttpClient(posterHandler)));
 
         var provider = services.BuildServiceProvider();
         await provider.InitializeMovieListingAsync();
@@ -112,7 +116,7 @@ internal sealed class TestApp : IAsyncDisposable
             await settings.SaveOmdbApiKeyAsync("test-key");
         }
 
-        return new TestApp(provider, appData, library, fakeOmdb, fakeTmdb, fakeFilmsLk, fakeImdbFacts, fakeImdbTitles, fakeParentsGuide);
+        return new TestApp(provider, appData, library, fakeOmdb, fakeTmdb, fakeFilmsLk, fakeImdbFacts, fakeImdbTitles, fakeParentsGuide, posterHandler);
     }
 
     public static string CreateMovieFolder(string library, string folderName, string videoFileName, string? existingNfo = null, byte[]? existingPoster = null)
@@ -383,7 +387,15 @@ internal sealed class FakeImdbParentsGuideClient : IImdbParentsGuideClient
 
 internal sealed class StubPosterHandler : HttpMessageHandler
 {
+    private readonly object _gate = new();
+
     public static byte[] JpegBytes { get; } = CreateJpeg();
+
+    /// <summary>Every poster URL requested by the app, in order.</summary>
+    public List<string> RequestedUrls { get; } = [];
+
+    /// <summary>Optional custom bytes per absolute URL; any other posters.test URL serves <see cref="JpegBytes"/>.</summary>
+    public Dictionary<string, byte[]> Bodies { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
@@ -392,7 +404,14 @@ internal sealed class StubPosterHandler : HttpMessageHandler
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
         }
 
-        var content = new ByteArrayContent(JpegBytes);
+        byte[]? body;
+        lock (_gate)
+        {
+            RequestedUrls.Add(request.RequestUri.AbsoluteUri);
+            Bodies.TryGetValue(request.RequestUri.AbsoluteUri, out body);
+        }
+
+        var content = new ByteArrayContent(body ?? JpegBytes);
         content.Headers.ContentType = new MediaTypeHeaderValue("image/jpeg");
         return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
     }
