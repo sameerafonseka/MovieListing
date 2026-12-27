@@ -2,6 +2,15 @@
 
 A local-only film catalog for Windows, built with Blazor Server and .NET 10. Point it at a folder of films, fetch details from OMDb, and browse a poster library with IMDb, parental-rating and other filters. Metadata is saved in a generic format that Jellyfin, Plex and Kodi can read.
 
+## Motivation
+
+MovieListing was created to address four practical needs:
+
+1. **A searchable film library while travelling.** The application provides a personal film catalog that can be searched and filtered by rating, genre, year, runtime and other criteria, making it easy to choose a film from a large collection without browsing folders manually.
+2. **Accurate coverage of local and foreign-language films.** Sri Lankan and Sinhala-language films are often poorly represented in international databases such as IMDb. MovieListing therefore supports country-specific sources, including films.lk, so these films can be matched, described and presented with the same detail as better-known titles.
+3. **Metadata that travels with the film collection.** Metadata, posters and application state are stored inside each film folder in standard formats. When the collection is moved to an external drive or used on another computer, the information remains available and does not need to be fetched again.
+4. **Content filtering beyond what IMDb provides.** IMDb does not offer filtering by nudity or violence. MovieListing records Parents Guide severity levels for these categories, allowing users to filter their library according to their own viewing preferences.
+
 ## What it does
 
 - Organize films into named libraries from the left sidebar. Each library can hold one or more film folders, and **All films** shows everything across every library without repeating a physical film folder that belongs to multiple libraries. A folder can be added to more than one library, but not twice to the same library. Subfolders are scanned recursively; one film per folder is expected.
