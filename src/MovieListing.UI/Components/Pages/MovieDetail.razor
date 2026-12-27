@@ -313,16 +313,10 @@ else
                                 <dt>@UiFormat.RoleHeading(group.Role)</dt>
                                 <dd>
                                     <span class="credit-list">
-                                        @foreach (var credit in group.Credits)
+                                        @for (var i = 0; i < group.Credits.Count; i++)
                                         {
-                                            <a class="credit-link" href="@($"/people/{credit.PersonId:D}")"
-                                               title="@($"See every film with {credit.Person?.Name}")">
-                                                <span class="credit-link__name">@(credit.Person?.Name ?? "Unknown")</span>
-                                                @if (!string.IsNullOrWhiteSpace(credit.Character))
-                                                {
-                                                    <span class="credit-link__character">@credit.Character</span>
-                                                }
-                                            </a>
+                                            var credit = group.Credits[i];
+                                            <a class="credit-link" href="@($"/people/{credit.PersonId:D}")" title="@($"See every film with {credit.Person?.Name}")">@(credit.Person?.Name ?? "Unknown")@if (!string.IsNullOrWhiteSpace(credit.Character)){<span class="credit-link__character">@credit.Character</span>}</a>@if (i < group.Credits.Count - 1){<span class="credit-sep">,</span>}
                                         }
                                     </span>
                                 </dd>

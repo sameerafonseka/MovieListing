@@ -4645,40 +4645,44 @@ h1:focus {
 }
 
 .credit-list {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 7px;
+    display: inline;
+}
+
+.credit-sep {
+    margin-right: 5px;
+    color: inherit;
 }
 
 .credit-link {
-    display: inline-flex;
-    align-items: baseline;
-    gap: 6px;
-    padding: 4px 11px;
-    border-radius: 999px;
-    border: 1px solid var(--line);
-    background: rgba(255, 255, 255, .03);
-    color: var(--text-soft);
-    font-size: .86rem;
+    color: inherit;
+    font: inherit;
     text-decoration: none;
-    transition: background .15s ease, border-color .15s ease, color .15s ease;
+    transition: color .15s ease;
 }
 
 .credit-link:hover,
 .credit-link:focus-visible {
-    border-color: rgba(242, 181, 68, .6);
-    background: rgba(242, 181, 68, .1);
     color: var(--amber-bright);
+    text-decoration: underline;
+    text-decoration-color: rgba(242, 181, 68, .65);
+    text-underline-offset: 3px;
     outline: none;
 }
 
-.credit-link__character {
-    color: var(--muted);
-    font-size: .78rem;
+.credit-link:focus-visible {
+    border-radius: 3px;
+    box-shadow: 0 0 0 2px rgba(242, 181, 68, .35);
 }
 
-.credit-link:hover .credit-link__character {
-    color: var(--text-soft);
+.credit-link__character {
+    margin-left: 4px;
+    color: var(--muted);
+    font-size: .86em;
+}
+
+.credit-link:hover .credit-link__character,
+.credit-link:focus-visible .credit-link__character {
+    color: var(--amber-bright);
 }
 
 .person-head {
