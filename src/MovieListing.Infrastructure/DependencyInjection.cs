@@ -103,6 +103,8 @@ public static class DependencyInjection
         await EnsureAddedColumnsAsync(db, ct).ConfigureAwait(false);
         await EnsureLibrarySchemaAsync(db, ct).ConfigureAwait(false);
         await EnsurePlaylistSchemaAsync(db, ct).ConfigureAwait(false);
+        await EnsurePeopleSchemaAsync(db, ct).ConfigureAwait(false);
+        await CreditStore.BackfillAsync(db, ct).ConfigureAwait(false);
         await db.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;", ct).ConfigureAwait(false);
     }
 
@@ -273,6 +275,30 @@ public static class DependencyInjection
                 CONSTRAINT "FK_PlaylistItems_Playlists_PlaylistId" FOREIGN KEY ("PlaylistId") REFERENCES "Playlists" ("Id") ON DELETE CASCADE
             );
             CREATE INDEX IF NOT EXISTS "IX_PlaylistItems_FolderPath" ON "PlaylistItems" ("FolderPath");
+            """, ct).ConfigureAwait(false);
+    }
+
+    private static async Task EnsurePeopleSchemaAsync(MovieListingDbContext db, CancellationToken ct)
+    {
+        await db.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE IF NOT EXISTS "People" (
+                "Id" TEXT NOT NULL CONSTRAINT "PK_People" PRIMARY KEY,
+                "Name" TEXT NOT NULL,
+                "NormalizedName" TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS "IX_People_NormalizedName" ON "People" ("NormalizedName");
+            CREATE TABLE IF NOT EXISTS "MovieCredits" (
+                "MovieId" TEXT NOT NULL,
+                "PersonId" TEXT NOT NULL,
+                "Role" INTEGER NOT NULL,
+                "Character" TEXT NULL,
+                "Order" INTEGER NULL,
+                "Job" TEXT NULL,
+                CONSTRAINT "PK_MovieCredits" PRIMARY KEY ("MovieId", "PersonId", "Role"),
+                CONSTRAINT "FK_MovieCredits_Movies_MovieId" FOREIGN KEY ("MovieId") REFERENCES "Movies" ("Id") ON DELETE CASCADE,
+                CONSTRAINT "FK_MovieCredits_People_PersonId" FOREIGN KEY ("PersonId") REFERENCES "People" ("Id") ON DELETE RESTRICT
+            );
+            CREATE INDEX IF NOT EXISTS "IX_MovieCredits_PersonId_Role" ON "MovieCredits" ("PersonId", "Role");
             """, ct).ConfigureAwait(false);
     }
 

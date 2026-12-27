@@ -1,0 +1,221 @@
+@page "/people/{Id:guid}"
+@inject IMovieCatalogService Catalog
+
+<PageTitle>@(_person?.Name ?? "Person") · MovieListing</PageTitle>
+
+<a class="back-link" href="/"><Icon Name="arrow-left" Size="16" /> All films</a>
+
+@if (_loading)
+{
+    <div class="person-head" aria-hidden="true">
+        <div class="skeleton person-head__avatar"></div>
+        <div class="person-head__copy">
+            <div class="skeleton skeleton--title skeleton--wide"></div>
+            <div class="skeleton skeleton--meta"></div>
+        </div>
+    </div>
+    <div class="poster-grid person-grid" style="--poster-size: 210px" aria-hidden="true">
+        @for (var i = 0; i < 6; i++)
+        {
+            <div class="movie-card movie-card--skeleton">
+                <div class="skeleton skeleton--poster"></div>
+                <div class="skeleton skeleton--title"></div>
+                <div class="skeleton skeleton--meta"></div>
+            </div>
+        }
+    </div>
+}
+else if (_person is not { } person)
+{
+    <section class="empty-state">
+        <span class="empty-state__icon"><Icon Name="user" Size="28" /></span>
+        <h2>That person isn't in your catalog</h2>
+        <p>Their films may have been removed from the library, or the film details haven't been fetched yet.</p>
+        <a class="btn btn--primary" href="/"><Icon Name="arrow-left" Size="16" /> Back to all films</a>
+    </section>
+}
+else
+{
+    <header class="person-head">
+        <span class="person-head__avatar" aria-hidden="true">@UiFormat.Initials(person.Name)</span>
+        <div class="person-head__copy">
+            <h1>@person.Name</h1>
+            <p class="person-head__meta">
+                @(person.Roles.Count > 0 ? string.Join(", ", person.Roles.Select(UiFormat.RoleName)) + " · " : string.Empty)@UiFormat.FilmCount(person.MovieCount)
+            </p>
+        </div>
+    </header>
+
+    @if (!string.IsNullOrWhiteSpace(_error))
+    {
+        <p class="inline-alert inline-alert--error page-alert" role="alert"><Icon Name="alert" /><span>@_error</span></p>
+    }
+
+    <div class="person-toolbar">
+        <div class="chip-wrap" role="group" aria-label="Filter films by role">
+            <button type="button" class="chip @(_role is null ? "is-selected" : string.Empty)"
+                    aria-pressed="@(_role is null ? "true" : "false")" @onclick="() => SelectRoleAsync(null)">
+                All films <span class="chip__count">@person.MovieCount</span>
+            </button>
+            @foreach (var role in person.Roles)
+            {
+                <button type="button" class="chip @(_role == role ? "is-selected" : string.Empty)"
+                        aria-pressed="@(_role == role ? "true" : "false")" @onclick="() => SelectRoleAsync(role)">
+                    @UiFormat.RoleName(role) <span class="chip__count">@RoleCount(person, role)</span>
+                </button>
+            }
+        </div>
+
+        <label class="sort-field">
+            <span class="sort-field__label">Sort</span>
+            <span class="sort-field__icon"><Icon Name="sort" Size="16" /></span>
+            <select class="sort-field__select" @bind="_sort" @bind:after="LoadFilmsAsync" aria-label="Sort films">
+                @foreach (var option in SortOptions)
+                {
+                    <option value="@option.Value">@option.Label</option>
+                }
+            </select>
+        </label>
+    </div>
+
+    @if (_result is null)
+    {
+        @if (string.IsNullOrWhiteSpace(_error))
+        {
+            <p class="inline-alert inline-alert--info"><span class="spinner spinner--dark" aria-hidden="true"></span><span>Loading films…</span></p>
+        }
+    }
+    else if (_result.TotalCount == 0)
+    {
+        <section class="empty-state empty-state--filters">
+            <span class="empty-state__icon"><Icon Name="film" Size="26" /></span>
+            <h2>No films in this role</h2>
+            <p>Choose All films to see everything @person.Name is credited on.</p>
+            <button type="button" class="btn btn--primary" @onclick="() => SelectRoleAsync(null)"><Icon Name="x" Size="16" /> Show all films</button>
+        </section>
+    }
+    else
+    {
+        <div class="results-summary">
+            <p>
+                @(_role is { } selectedRole
+                    ? $"{UiFormat.FilmCount(_result.TotalCount)} as {UiFormat.RoleName(selectedRole)}"
+                    : UiFormat.FilmCount(_result.TotalCount))
+            </p>
+        </div>
+
+        <div class="poster-grid person-grid" style="--poster-size: 210px">
+            @foreach (var movie in _result.Items)
+            {
+                <MovieCard Movie="movie" DetailQuery="@DetailQuery" @key="movie.Id" />
+            }
+        </div>
+    }
+}
+
+@code {
+    private const int MaxFilms = 240;
+
+    private static readonly (string Label, MovieSort Value)[] SortOptions =
+    [
+        ("Title A–Z", MovieSort.Title),
+        ("Highest IMDb", MovieSort.ImdbDesc),
+        ("Newest first", MovieSort.YearDesc),
+        ("Recently added", MovieSort.AddedDesc),
+        ("Shortest first", MovieSort.RuntimeAsc)
+    ];
+
+    [Parameter] public Guid Id { get; set; }
+
+    private PersonSummary? _person;
+    private MovieListResult? _result;
+    private bool _loading = true;
+    private string? _error;
+    private CreditRole? _role;
+    private MovieSort _sort = MovieSort.Title;
+    private Guid? _loadedId;
+
+    private string DetailQuery => $"?fromPerson={Id:D}";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedId == Id)
+        {
+            return;
+        }
+
+        _loadedId = Id;
+        _role = null;
+        _sort = MovieSort.Title;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _error = null;
+        _person = null;
+        _result = null;
+        try
+        {
+            var person = await Catalog.GetPersonAsync(Id);
+            if (person is not null)
+            {
+                _person = person;
+                _result = await Catalog.SearchAsync(new MovieQuery
+                {
+                    PersonIds = [Id],
+                    Role = _role,
+                    Sort = _sort,
+                    Take = MaxFilms
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = "This person could not be loaded. " + ex.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task SelectRoleAsync(CreditRole? role)
+    {
+        if (_role == role)
+        {
+            return;
+        }
+
+        _role = role;
+        await LoadFilmsAsync();
+    }
+
+    private async Task LoadFilmsAsync()
+    {
+        if (_person is null)
+        {
+            return;
+        }
+
+        _error = null;
+        try
+        {
+            _result = await Catalog.SearchAsync(new MovieQuery
+            {
+                PersonIds = [Id],
+                Role = _role,
+                Sort = _sort,
+                Take = MaxFilms
+            });
+        }
+        catch (Exception ex)
+        {
+            _error = "Films could not be loaded. " + ex.Message;
+        }
+    }
+
+    private static int RoleCount(PersonSummary person, CreditRole role) =>
+        person.RoleCounts.TryGetValue(role, out var count) ? count : 0;
+}

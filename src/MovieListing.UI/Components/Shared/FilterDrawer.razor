@@ -1,3 +1,4 @@
+@implements IDisposable
 <div class="drawer-layer" role="presentation" @onkeydown="OnKeyDown">
     <div class="drawer-backdrop" @onclick="Close"></div>
     <aside class="filter-drawer" role="dialog" aria-modal="true" aria-labelledby="filter-drawer-title">
@@ -15,6 +16,47 @@
             {
                 <p class="inline-alert inline-alert--error" role="alert"><Icon Name="alert" />@_error</p>
             }
+
+            <fieldset class="filter-group">
+                <legend>People</legend>
+                <p class="filter-group__hint">Pick a director, writer or actor. When more than one is selected, films must be credited to all of them.</p>
+                @if (_people.Count > 0)
+                {
+                    <div class="chip-wrap people-picker__selected">
+                        @foreach (var person in _people.ToList())
+                        {
+                            <button type="button" class="chip is-selected" aria-pressed="true"
+                                    aria-label="@($"Remove {person.Name}")" @onclick="() => TogglePerson(person.Id, person.Name)">
+                                @person.Name <Icon Name="x" Size="13" />
+                            </button>
+                        }
+                    </div>
+                }
+                <div class="people-picker__search">
+                    <input type="search" class="input" placeholder="Search people" aria-label="Search people"
+                           autocomplete="off" spellcheck="false" value="@_personQuery" @oninput="OnPersonQueryInput" />
+                </div>
+                @if (_peopleError is not null)
+                {
+                    <p class="inline-alert inline-alert--error" role="alert"><Icon Name="alert" />@_peopleError</p>
+                }
+                @if (_personResults.Count > 0)
+                {
+                    <div class="chip-wrap people-picker__results">
+                        @foreach (var person in _personResults.Where(p => !_people.Any(s => s.Id == p.Id)).Take(24))
+                        {
+                            <button type="button" class="chip people-picker__option" aria-pressed="false" @onclick="() => TogglePerson(person.Id, person.Name)">
+                                <span>@person.Name</span>
+                                <span class="people-picker__meta">@UiFormat.PersonMeta(person)</span>
+                            </button>
+                        }
+                    </div>
+                }
+                else if (_peopleLoaded && !_peopleLoading)
+                {
+                    <p class="filter-group__hint">@(string.IsNullOrWhiteSpace(_personQuery) ? "People appear here after film details have been fetched." : "No people match that name.")</p>
+                }
+            </fieldset>
 
             <fieldset class="filter-group">
                 <legend>IMDb rating</legend>
@@ -187,9 +229,22 @@
 
     [Parameter, EditorRequired] public LibraryViewState State { get; set; } = default!;
     [Parameter] public IReadOnlyList<string> Genres { get; set; } = [];
+
+    /// <summary>Looks up people in the current library or playlist scope; an empty term returns the most-credited people.</summary>
+    [Parameter] public Func<string?, CancellationToken, Task<IReadOnlyList<PersonSummary>>>? SearchPeople { get; set; }
+
     [Parameter] public EventCallback OnClose { get; set; }
     [Parameter] public EventCallback OnApply { get; set; }
     [Parameter] public EventCallback OnClearAll { get; set; }
+
+    private readonly List<SelectedPerson> _people = [];
+    private IReadOnlyList<PersonSummary> _personResults = [];
+    private string _personQuery = string.Empty;
+    private string? _peopleError;
+    private bool _peopleLoaded;
+    private bool _peopleLoading;
+    private int _peopleVersion;
+    private CancellationTokenSource? _peopleCts;
 
     private double? _minRating;
     private readonly HashSet<ParentalRating> _parentals = [];
@@ -210,12 +265,13 @@
 
     private int _selectedCount =>
         (_minRating.HasValue ? 1 : 0) + _parentals.Count + _sexNuditySeverities.Count + _violenceSeverities.Count +
-        _languages.Count + _genres.Count +
+        _languages.Count + _genres.Count + _people.Count +
         ((!string.IsNullOrWhiteSpace(_yearFromText) || !string.IsNullOrWhiteSpace(_yearToText)) ? 1 : 0) +
         (!string.IsNullOrWhiteSpace(_maxRuntime) ? 1 : 0);
 
     protected override void OnInitialized()
     {
+        foreach (var person in State.People) _people.Add(person);
         _minRating = State.MinImdbRating;
         foreach (var rating in State.ParentalRatings) _parentals.Add(rating);
         foreach (var severity in State.SexNuditySeverities) _sexNuditySeverities.Add(severity);
@@ -225,6 +281,87 @@
         _yearFromText = State.YearFrom?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
         _yearToText = State.YearTo?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
         _maxRuntime = State.MaxRuntimeMinutes?.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
+        _ = LoadPeopleAsync(string.Empty, initial: true);
+    }
+
+    private void OnPersonQueryInput(ChangeEventArgs args)
+    {
+        _personQuery = args.Value?.ToString() ?? string.Empty;
+        _ = LoadPeopleAsync(_personQuery, initial: false);
+    }
+
+    private async Task LoadPeopleAsync(string? term, bool initial)
+    {
+        if (SearchPeople is null)
+        {
+            _peopleLoaded = true;
+            return;
+        }
+
+        var version = ++_peopleVersion;
+        _peopleCts?.Cancel();
+        _peopleCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _peopleCts = cts;
+        _peopleLoading = true;
+        _peopleError = null;
+        try
+        {
+            if (!initial)
+            {
+                await Task.Delay(180, cts.Token);
+            }
+
+            var results = await SearchPeople(term, cts.Token);
+            if (version != _peopleVersion)
+            {
+                return;
+            }
+
+            _personResults = results;
+            _peopleLoaded = true;
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (Exception ex)
+        {
+            if (version == _peopleVersion)
+            {
+                _peopleError = "People could not be loaded. " + ex.Message;
+                _peopleLoaded = true;
+            }
+        }
+        finally
+        {
+            if (version == _peopleVersion)
+            {
+                _peopleLoading = false;
+            }
+        }
+
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private void TogglePerson(Guid id, string name)
+    {
+        var existing = _people.FindIndex(p => p.Id == id);
+        if (existing >= 0)
+        {
+            _people.RemoveAt(existing);
+        }
+        else
+        {
+            _people.Add(new SelectedPerson(id, name));
+        }
+    }
+
+    public void Dispose()
+    {
+        _peopleVersion++;
+        _peopleCts?.Cancel();
+        _peopleCts?.Dispose();
     }
 
     private void ToggleParental(ParentalRating rating)
@@ -302,6 +439,8 @@
         foreach (var language in _languages) State.Languages.Add(language);
         State.Genres.Clear();
         foreach (var genre in _genres) State.Genres.Add(genre);
+        State.People.Clear();
+        State.People.AddRange(_people);
         State.YearFrom = from;
         State.YearTo = to;
         State.MaxRuntimeMinutes = int.TryParse(_maxRuntime, NumberStyles.Integer, CultureInfo.InvariantCulture, out var runtime) ? runtime : null;

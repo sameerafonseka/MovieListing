@@ -302,20 +302,47 @@ else
     <div class="detail-lower">
         <section class="detail-section" aria-labelledby="crew-heading">
             <h2 id="crew-heading">Cast &amp; crew</h2>
-            @if (HasPeople(movie))
+            @if (_credits.Count > 0 || HasPeople(movie))
             {
                 <dl class="detail-list">
-                    @if (!string.IsNullOrWhiteSpace(movie.Director))
+                    @if (_credits.Count > 0)
                     {
-                        <div><dt>Director</dt><dd>@movie.Director</dd></div>
+                        @foreach (var group in CreditGroups)
+                        {
+                            <div>
+                                <dt>@UiFormat.RoleHeading(group.Role)</dt>
+                                <dd>
+                                    <span class="credit-list">
+                                        @foreach (var credit in group.Credits)
+                                        {
+                                            <a class="credit-link" href="@($"/people/{credit.PersonId:D}")"
+                                               title="@($"See every film with {credit.Person?.Name}")">
+                                                <span class="credit-link__name">@(credit.Person?.Name ?? "Unknown")</span>
+                                                @if (!string.IsNullOrWhiteSpace(credit.Character))
+                                                {
+                                                    <span class="credit-link__character">@credit.Character</span>
+                                                }
+                                            </a>
+                                        }
+                                    </span>
+                                </dd>
+                            </div>
+                        }
                     }
-                    @if (!string.IsNullOrWhiteSpace(movie.Writers))
+                    else
                     {
-                        <div><dt>Writers</dt><dd>@movie.Writers</dd></div>
-                    }
-                    @if (!string.IsNullOrWhiteSpace(movie.Actors))
-                    {
-                        <div><dt>Cast</dt><dd>@movie.Actors</dd></div>
+                        @if (!string.IsNullOrWhiteSpace(movie.Director))
+                        {
+                            <div><dt>Director</dt><dd>@movie.Director</dd></div>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(movie.Writers))
+                        {
+                            <div><dt>Writers</dt><dd>@movie.Writers</dd></div>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(movie.Actors))
+                        {
+                            <div><dt>Cast</dt><dd>@movie.Actors</dd></div>
+                        }
                     }
                     @if (!string.IsNullOrWhiteSpace(movie.Country))
                     {
@@ -430,9 +457,22 @@ else
     [SupplyParameterFromQuery(Name = "fromPlaylist")]
     public string? FromPlaylist { get; set; }
 
+    [SupplyParameterFromQuery(Name = "fromPerson")]
+    public Guid? FromPerson { get; set; }
+
     private bool FromAllFilms => string.Equals(From, "all", StringComparison.OrdinalIgnoreCase);
 
     private Guid? FromPlaylistId => Guid.TryParse(FromPlaylist, out var id) ? id : null;
+
+    private sealed record CreditGroup(CreditRole Role, IReadOnlyList<MovieCredit> Credits);
+
+    private IReadOnlyList<MovieCredit> _credits = [];
+    private string? _sourcePersonName;
+
+    private IReadOnlyList<CreditGroup> CreditGroups => _credits
+        .GroupBy(c => c.Role)
+        .Select(g => new CreditGroup(g.Key, g.ToList()))
+        .ToList();
 
     private Movie? _movie;
     private LibraryJobSnapshot _job = new();
@@ -474,23 +514,27 @@ else
 
     private string AttentionQuery => ReturnsToAttentionFilter ? "?needsAttention=true" : string.Empty;
 
-    private string BackHref => FromPlaylistId is { } playlistId
-        ? $"/playlists/{playlistId}{AttentionQuery}"
-        : FromAllFilms
-            ? $"/{AttentionQuery}"
-            : _movie?.LibraryFolder is { } folder
-                ? $"/libraries/{folder.LibraryId}{AttentionQuery}"
-                : $"/{AttentionQuery}";
+    private string BackHref => FromPerson is { } personId
+        ? $"/people/{personId:D}"
+        : FromPlaylistId is { } playlistId
+            ? $"/playlists/{playlistId}{AttentionQuery}"
+            : FromAllFilms
+                ? $"/{AttentionQuery}"
+                : _movie?.LibraryFolder is { } folder
+                    ? $"/libraries/{folder.LibraryId}{AttentionQuery}"
+                    : $"/{AttentionQuery}";
 
     private string BackLabel
     {
         get
         {
-            var name = FromPlaylistId is not null
-                ? _sourcePlaylistName ?? "Playlist"
-                : FromAllFilms
-                    ? "All films"
-                    : _movie?.LibraryFolder?.Library?.Name ?? "All films";
+            var name = FromPerson is not null
+                ? _sourcePersonName ?? "Person"
+                : FromPlaylistId is not null
+                    ? _sourcePlaylistName ?? "Playlist"
+                    : FromAllFilms
+                        ? "All films"
+                        : _movie?.LibraryFolder?.Library?.Name ?? "All films";
             return ReturnsToAttentionFilter ? $"{name} · Needs my attention" : name;
         }
     }
@@ -517,6 +561,8 @@ else
         _fixOpen = false;
         _playlistPickerOpen = false;
         _sourcePlaylistName = null;
+        _sourcePersonName = null;
+        _credits = [];
         _removeOpen = false;
         _replaceOpen = false;
         _candidateConflict = null;
@@ -531,6 +577,18 @@ else
             catch (Exception)
             {
                 _sourcePlaylistName = null;
+            }
+        }
+
+        if (FromPerson is { } personId)
+        {
+            try
+            {
+                _sourcePersonName = (await Catalog.GetPersonAsync(personId))?.Name;
+            }
+            catch (Exception)
+            {
+                _sourcePersonName = null;
             }
         }
 
@@ -553,11 +611,13 @@ else
             if (loaded is null)
             {
                 _movie = null;
+                _credits = [];
                 _notFound = true;
             }
             else
             {
                 _movie = loaded;
+                _credits = await Catalog.GetMovieCreditsAsync(Id);
                 _notFound = false;
             }
         }
@@ -828,7 +888,6 @@ else
         !string.IsNullOrWhiteSpace(movie.Writers) ||
         !string.IsNullOrWhiteSpace(movie.Actors) ||
         !string.IsNullOrWhiteSpace(movie.Country) ||
-        !string.IsNullOrWhiteSpace(movie.Language) ||
         movie.SexNuditySeverity != ContentSeverity.Unknown ||
         movie.ViolenceSeverity != ContentSeverity.Unknown ||
         !string.IsNullOrWhiteSpace(movie.Awards);

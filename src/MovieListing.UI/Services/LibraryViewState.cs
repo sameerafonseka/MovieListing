@@ -2,6 +2,8 @@ using MovieListing.Core.Models;
 
 namespace MovieListing.UI.Services;
 
+public sealed record SelectedPerson(Guid Id, string Name);
+
 /// <summary>
 /// Filter and sort state shared by the library page. Registered per host scope (circuit in Blazor Server,
 /// singleton in a future MAUI Blazor Hybrid host) so returning from a film keeps the current view.
@@ -23,6 +25,9 @@ public sealed class LibraryViewState
     public HashSet<ContentSeverity> ViolenceSeverities { get; } = [];
     public HashSet<string> Languages { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> Genres { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>People selected in the People filter; a film must be credited to all of them.</summary>
+    public List<SelectedPerson> People { get; } = [];
     public int? YearFrom { get; set; }
     public int? YearTo { get; set; }
     public int? MaxRuntimeMinutes { get; set; }
@@ -43,8 +48,28 @@ public sealed class LibraryViewState
         ViolenceSeverities.Count +
         Languages.Count +
         Genres.Count +
+        People.Count +
         (YearFrom.HasValue || YearTo.HasValue ? 1 : 0) +
         (MaxRuntimeMinutes.HasValue ? 1 : 0);
+
+    public bool HasPerson(Guid id) => People.Any(p => p.Id == id);
+
+    public void AddPerson(Guid id, string name)
+    {
+        if (!HasPerson(id))
+        {
+            People.Add(new SelectedPerson(id, name));
+        }
+    }
+
+    public void RemovePerson(Guid id) => People.RemoveAll(p => p.Id == id);
+
+    /// <summary>Makes <paramref name="id"/> the only selected person, replacing any previous selection.</summary>
+    public void SetOnlyPerson(Guid id, string name)
+    {
+        People.Clear();
+        People.Add(new SelectedPerson(id, name));
+    }
 
     public bool HasAnyFilter =>
         DrawerFilterCount > 0 || NeedsAttentionOnly || !string.IsNullOrWhiteSpace(Search);
@@ -62,6 +87,7 @@ public sealed class LibraryViewState
             ViolenceSeverities = ViolenceSeverities.ToList(),
             Languages = Languages.ToList(),
             Genres = Genres.ToList(),
+            PersonIds = People.Select(p => p.Id).ToList(),
             YearFrom = YearFrom,
             YearTo = YearTo,
             MaxRuntimeMinutes = MaxRuntimeMinutes,
@@ -100,6 +126,7 @@ public sealed class LibraryViewState
         ViolenceSeverities.Clear();
         Languages.Clear();
         Genres.Clear();
+        People.Clear();
         YearFrom = null;
         YearTo = null;
         MaxRuntimeMinutes = null;

@@ -183,14 +183,34 @@ else
     <div class="library-toolbar" role="search">
         <div class="search-field">
             <span class="search-field__icon"><Icon Name="search" /></span>
-            <input type="text" class="search-field__input" placeholder="Search films, actors or directors"
-                   aria-label="Search films" autocomplete="off" spellcheck="false"
-                   value="@View.Search" @oninput="OnSearchInput" />
+            <input type="text" class="search-field__input" placeholder="Search films or people"
+                   aria-label="Search films or people" autocomplete="off" spellcheck="false"
+                   value="@View.Search" @oninput="OnSearchInput" @onkeydown="OnSearchKeyDown" />
             @if (!string.IsNullOrWhiteSpace(View.Search))
             {
                 <button type="button" class="search-field__clear" aria-label="Clear search" @onclick="ClearSearchAsync">
                     <Icon Name="x" Size="16" />
                 </button>
+            }
+            @if (_peopleSuggestionsOpen && _peopleSuggestions.Count > 0)
+            {
+                <div class="search-suggest-backdrop" @onclick="ClosePeopleSuggestions"></div>
+                <div class="search-suggest" role="listbox" aria-label="People">
+                    <div class="search-suggest__head"><Icon Name="user" Size="14" /> People</div>
+                    @foreach (var person in _peopleSuggestions)
+                    {
+                        <button type="button" class="search-suggest__item" role="option"
+                                aria-label="@($"Show films with {person.Name}")"
+                                @onclick="() => ApplyPersonSuggestionAsync(person)">
+                            <span class="search-suggest__avatar" aria-hidden="true">@UiFormat.Initials(person.Name)</span>
+                            <span class="search-suggest__copy">
+                                <span class="search-suggest__name">@person.Name</span>
+                                <span class="search-suggest__meta">@UiFormat.PersonMeta(person)</span>
+                            </span>
+                            <Icon Name="arrow-right" Size="15" CssClass="search-suggest__go" />
+                        </button>
+                    }
+                </div>
             }
         </div>
 
@@ -218,6 +238,13 @@ else
     @if (HasActiveChips)
     {
         <div class="active-filters" aria-label="Active filters">
+            @foreach (var person in View.People.ToList())
+            {
+                <button type="button" class="filter-chip filter-chip--person" @onclick="() => RemovePersonAsync(person.Id)"
+                        aria-label="@($"Remove {person.Name} filter")">
+                    <Icon Name="user" Size="14" /> @person.Name <Icon Name="x" Size="14" />
+                </button>
+            }
             @if (View.NeedsAttentionOnly)
             {
                 <button type="button" class="filter-chip filter-chip--alert" @onclick="ClearAttentionAsync" aria-label="Remove needs attention filter">
@@ -370,7 +397,7 @@ else
 
 @if (_drawerOpen)
 {
-    <FilterDrawer State="View" Genres="_genres" OnClose="CloseFilters" OnApply="ApplyFiltersAsync" OnClearAll="ClearAllFromDrawerAsync" />
+    <FilterDrawer State="View" Genres="_genres" SearchPeople="SearchPeopleForDrawerAsync" OnClose="CloseFilters" OnApply="ApplyFiltersAsync" OnClearAll="ClearAllFromDrawerAsync" />
 }
 
 @if (_deletePlaylistOpen && _playlist is not null)
@@ -422,6 +449,9 @@ else
     private string? _actionError;
     private int _searchVersion;
     private CancellationTokenSource? _searchCts;
+    private IReadOnlyList<PersonSummary> _peopleSuggestions = [];
+    private bool _peopleSuggestionsOpen;
+    private int _suggestionVersion;
     private bool _disposed;
     private Guid? _currentLibraryId;
     private Guid? _currentPlaylistId;
@@ -983,12 +1013,81 @@ else
 
         if (_disposed || version != _searchVersion) return;
         if (resetPage) View.PageSize = LibraryViewState.DefaultPageSize;
+        await Task.WhenAll(ReloadResultsAsync(), LoadPeopleSuggestionsAsync(version));
+    }
+
+    private async Task LoadPeopleSuggestionsAsync(int searchVersion)
+    {
+        var term = View.Search.Trim();
+        var version = ++_suggestionVersion;
+        if (term.Length < 2)
+        {
+            _peopleSuggestions = [];
+            _peopleSuggestionsOpen = false;
+            return;
+        }
+
+        try
+        {
+            var results = await Catalog.SearchPeopleAsync(term, LibraryId, PlaylistId, limit: 6);
+            if (_disposed || version != _suggestionVersion || searchVersion != _searchVersion)
+            {
+                return;
+            }
+
+            _peopleSuggestions = results;
+            _peopleSuggestionsOpen = results.Count > 0;
+        }
+        catch (Exception)
+        {
+            if (version == _suggestionVersion)
+            {
+                _peopleSuggestions = [];
+                _peopleSuggestionsOpen = false;
+            }
+        }
+    }
+
+    private void ClosePeopleSuggestions() => _peopleSuggestionsOpen = false;
+
+    private void OnSearchKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key == "Escape" && _peopleSuggestionsOpen)
+        {
+            _peopleSuggestionsOpen = false;
+        }
+    }
+
+    /// <summary>Clicking a suggested person shows their films in the current library or playlist.</summary>
+    private async Task ApplyPersonSuggestionAsync(PersonSummary person)
+    {
+        _suggestionVersion++;
+        _searchVersion++;
+        _searchCts?.Cancel();
+        _peopleSuggestions = [];
+        _peopleSuggestionsOpen = false;
+        View.ClearFilters();
+        View.SetOnlyPerson(person.Id, person.Name);
+        await ReloadResultsAsync();
+        SyncAttentionQuery();
+    }
+
+    private async Task RemovePersonAsync(Guid id)
+    {
+        View.RemovePerson(id);
+        View.PageSize = LibraryViewState.DefaultPageSize;
         await ReloadResultsAsync();
     }
+
+    private Task<IReadOnlyList<PersonSummary>> SearchPeopleForDrawerAsync(string? term, CancellationToken ct) =>
+        Catalog.SearchPeopleAsync(term, LibraryId, PlaylistId, limit: 24, ct);
 
     private async Task ClearSearchAsync()
     {
         _searchVersion++;
+        _suggestionVersion++;
+        _peopleSuggestions = [];
+        _peopleSuggestionsOpen = false;
         _searchCts?.Cancel();
         View.Search = string.Empty;
         View.PageSize = LibraryViewState.DefaultPageSize;

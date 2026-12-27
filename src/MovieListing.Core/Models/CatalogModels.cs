@@ -15,6 +15,13 @@ public sealed record MovieQuery
     public int? YearTo { get; init; }
     public int? MaxRuntimeMinutes { get; init; }
     public bool NeedsAttentionOnly { get; init; }
+
+    /// <summary>A film must have a credit for every listed person (an empty list applies no people filter).</summary>
+    public IReadOnlyList<Guid> PersonIds { get; init; } = [];
+
+    /// <summary>When set, only credits in this role count for the people filter and the result set.</summary>
+    public CreditRole? Role { get; init; }
+
     public MovieSort Sort { get; init; } = MovieSort.Title;
     public int Skip { get; init; }
     public int Take { get; init; } = 60;

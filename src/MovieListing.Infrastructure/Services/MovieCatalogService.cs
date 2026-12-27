@@ -2,6 +2,7 @@ using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using MovieListing.Core.Models;
 using MovieListing.Core.Services;
+using MovieListing.Core.Utilities;
 using MovieListing.Infrastructure.Persistence;
 
 namespace MovieListing.Infrastructure.Services;
@@ -14,11 +15,7 @@ public sealed class MovieCatalogService(
     {
         await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
 
-        IQueryable<Movie> scoped = query.PlaylistId is { } playlistId
-            ? PlaylistMovies(db, playlistId)
-            : query.LibraryId is { } libraryId
-                ? db.Movies.AsNoTracking().Where(m => m.LibraryFolder!.LibraryId == libraryId)
-                : AllMoviesUnique(db);
+        IQueryable<Movie> scoped = ScopedMovies(db, query.LibraryId, query.PlaylistId);
 
         var libraryCount = await scoped.CountAsync(ct).ConfigureAwait(false);
         IQueryable<Movie> filtered = scoped;
@@ -27,11 +24,36 @@ public sealed class MovieCatalogService(
         {
             var term = query.Search.Trim();
             var pattern = $"%{term}%";
+            var normalized = PersonNames.Normalize(term);
             filtered = filtered.Where(m =>
                 EF.Functions.Like(m.Title, pattern) ||
                 (m.OriginalTitle != null && EF.Functions.Like(m.OriginalTitle, pattern)) ||
                 (m.Director != null && EF.Functions.Like(m.Director, pattern)) ||
-                (m.Actors != null && EF.Functions.Like(m.Actors, pattern)));
+                (m.Writers != null && EF.Functions.Like(m.Writers, pattern)) ||
+                (m.Actors != null && EF.Functions.Like(m.Actors, pattern)) ||
+                (normalized.Length > 0 && m.MovieCredits.Any(c => c.Person!.NormalizedName.Contains(normalized))));
+        }
+
+        if (query.Role is { } roleFilter && query.PersonIds.Count == 0)
+        {
+            filtered = filtered.Where(m => m.MovieCredits.Any(c => c.Role == roleFilter));
+        }
+
+        if (query.PersonIds.Count > 0)
+        {
+            // Every selected person must be credited on the film; adding another person narrows the result.
+            foreach (var personId in query.PersonIds.Distinct().ToList())
+            {
+                var id = personId;
+                if (query.Role is { } role)
+                {
+                    filtered = filtered.Where(m => m.MovieCredits.Any(c => c.PersonId == id && c.Role == role));
+                }
+                else
+                {
+                    filtered = filtered.Where(m => m.MovieCredits.Any(c => c.PersonId == id));
+                }
+            }
         }
 
         if (query.MinImdbRating is { } minRating)
@@ -249,6 +271,127 @@ public sealed class MovieCatalogService(
             .ToListAsync(ct)
             .ConfigureAwait(false);
     }
+
+    public async Task<IReadOnlyList<PersonSummary>> SearchPeopleAsync(
+        string? term,
+        Guid? libraryId = null,
+        Guid? playlistId = null,
+        int limit = 8,
+        CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var normalized = PersonNames.Normalize(term);
+        var take = Math.Clamp(limit, 1, 50);
+
+        var credits = ScopedMovies(db, libraryId, playlistId)
+            .SelectMany(m => m.MovieCredits)
+            .Select(c => new
+            {
+                c.PersonId,
+                c.Person!.Name,
+                c.Person.NormalizedName,
+                c.Role,
+                FolderPath = c.Movie!.FolderPath
+            });
+        if (normalized.Length > 0)
+        {
+            credits = credits.Where(c => c.NormalizedName.Contains(normalized));
+        }
+
+        var rows = await credits.ToListAsync(ct).ConfigureAwait(false);
+        return rows
+            .GroupBy(r => r.PersonId)
+            .Select(g => new
+            {
+                Summary = new PersonSummary
+                {
+                    Id = g.Key,
+                    Name = g.First().Name,
+                    MovieCount = g.Select(r => r.FolderPath).Distinct(StringComparer.OrdinalIgnoreCase).Count(),
+                    Roles = g.Select(r => r.Role).Distinct().OrderBy(r => r).ToList(),
+                    RoleCounts = g.GroupBy(r => r.Role).ToDictionary(
+                        rg => rg.Key,
+                        rg => rg.Select(r => r.FolderPath).Distinct(StringComparer.OrdinalIgnoreCase).Count())
+                },
+                Normalized = g.First().NormalizedName
+            })
+            .OrderBy(p => normalized.Length > 0 ? MatchRank(p.Normalized, normalized) : 0)
+            .ThenByDescending(p => p.Summary.MovieCount)
+            .ThenBy(p => p.Summary.Name, StringComparer.OrdinalIgnoreCase)
+            .Take(take)
+            .Select(p => p.Summary)
+            .ToList();
+    }
+
+    public async Task<PersonSummary?> GetPersonAsync(Guid id, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        var person = await db.People.AsNoTracking()
+            .FirstOrDefaultAsync(p => p.Id == id, ct)
+            .ConfigureAwait(false);
+        if (person is null)
+        {
+            return null;
+        }
+
+        var rows = await db.MovieCredits.AsNoTracking()
+            .Where(c => c.PersonId == id)
+            .Select(c => new { c.Role, FolderPath = c.Movie!.FolderPath })
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+        if (rows.Count == 0)
+        {
+            // The person only remains as a row after their last film was removed or re-matched.
+            return null;
+        }
+
+        return new PersonSummary
+        {
+            Id = person.Id,
+            Name = person.Name,
+            MovieCount = rows.Select(r => r.FolderPath).Distinct(StringComparer.OrdinalIgnoreCase).Count(),
+            Roles = rows.Select(r => r.Role).Distinct().OrderBy(r => r).ToList(),
+            RoleCounts = rows.GroupBy(r => r.Role).ToDictionary(
+                rg => rg.Key,
+                rg => rg.Select(r => r.FolderPath).Distinct(StringComparer.OrdinalIgnoreCase).Count())
+        };
+    }
+
+    public async Task<IReadOnlyList<MovieCredit>> GetMovieCreditsAsync(Guid movieId, CancellationToken ct = default)
+    {
+        await using var db = await dbFactory.CreateDbContextAsync(ct).ConfigureAwait(false);
+        return await db.MovieCredits.AsNoTracking()
+            .Where(c => c.MovieId == movieId)
+            .Include(c => c.Person)
+            .OrderBy(c => c.Role)
+            .ThenBy(c => c.Order == null ? int.MaxValue : c.Order.Value)
+            .ThenBy(c => c.Person!.Name)
+            .ToListAsync(ct)
+            .ConfigureAwait(false);
+    }
+
+    private static int MatchRank(string normalizedName, string normalizedTerm)
+    {
+        if (normalizedName.StartsWith(normalizedTerm, StringComparison.Ordinal))
+        {
+            return 0;
+        }
+
+        var at = normalizedName.IndexOf(normalizedTerm, StringComparison.Ordinal);
+        if (at > 0 && normalizedName[at - 1] == ' ')
+        {
+            return 1;
+        }
+
+        return 2;
+    }
+
+    private static IQueryable<Movie> ScopedMovies(MovieListingDbContext db, Guid? libraryId, Guid? playlistId) =>
+        playlistId is { } playlistIdValue
+            ? PlaylistMovies(db, playlistIdValue)
+            : libraryId is { } libraryIdValue
+                ? db.Movies.AsNoTracking().Where(m => m.LibraryFolder!.LibraryId == libraryIdValue)
+                : AllMoviesUnique(db);
 
     /// <summary>
     /// Films saved in a playlist, resolved to the single representative index row per film folder

@@ -95,7 +95,10 @@ public sealed class TmdbClient(HttpClient http) : ITmdbClient
             throw new TmdbException(TmdbErrorKind.InvalidResponse, "TMDB returned an incomplete movie record.");
         }
 
-        var (director, writers, actors) = ParseCredits(root);
+        var credits = ParseCredits(root);
+        var director = JoinCredits(credits, CreditRole.Director);
+        var writers = JoinCredits(credits, CreditRole.Writer);
+        var actors = JoinTopActors(credits, 12);
         var ratedRaw = ParseUsCertification(root);
         var runtime = ParseInt(root, "runtime");
 
@@ -118,7 +121,8 @@ public sealed class TmdbClient(HttpClient http) : ITmdbClient
             PosterUrl = BuildPosterUrl(GetString(root, "poster_path")),
             ImdbId = ParseImdbId(root),
             VoteAverage = ParseDouble(root, "vote_average"),
-            VoteCount = ParseInt(root, "vote_count")
+            VoteCount = ParseInt(root, "vote_count"),
+            Credits = credits
         };
     }
 
@@ -254,56 +258,93 @@ public sealed class TmdbClient(HttpClient http) : ITmdbClient
         throw lastError ?? new TmdbException(TmdbErrorKind.Network, "Could not reach TMDB.");
     }
 
-    private static (string? Director, string? Writers, string? Actors) ParseCredits(JsonElement root)
+    /// <summary>
+    /// Reads the full cast in billing order (with characters) and maps the key crew jobs from the
+    /// credits block. Names are deduplicated per role, with a person's writer jobs joined.
+    /// </summary>
+    private static IReadOnlyList<PersonCredit> ParseCredits(JsonElement root)
     {
-        if (!root.TryGetProperty("credits", out var credits) || credits.ValueKind != JsonValueKind.Object)
+        var credits = new List<PersonCredit>();
+        if (!root.TryGetProperty("credits", out var block) || block.ValueKind != JsonValueKind.Object)
         {
-            return (null, null, null);
+            return credits;
         }
 
-        var directors = new List<string>();
-        var writers = new List<string>();
-        if (credits.TryGetProperty("crew", out var crew) && crew.ValueKind == JsonValueKind.Array)
+        if (block.TryGetProperty("crew", out var crew) && crew.ValueKind == JsonValueKind.Array)
         {
             foreach (var member in crew.EnumerateArray())
             {
                 var name = GetString(member, "name");
                 var job = GetString(member, "job");
-                if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(job))
+                if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(job) || MapCrewRole(job) is not { } role)
                 {
                     continue;
                 }
 
-                if (job.Equals("Director", StringComparison.OrdinalIgnoreCase))
-                {
-                    AddDistinct(directors, name);
-                }
-                else if (job is "Screenplay" or "Writer" or "Story" or "Teleplay" or "Screenstory")
-                {
-                    AddDistinct(writers, name);
-                }
+                PersonNames.Merge(credits, new PersonCredit(name, role, Job: job.Trim()));
             }
         }
 
-        var actors = new List<string>();
-        if (credits.TryGetProperty("cast", out var cast) && cast.ValueKind == JsonValueKind.Array)
+        if (block.TryGetProperty("cast", out var cast) && cast.ValueKind == JsonValueKind.Array)
         {
+            var position = 0;
             foreach (var member in cast.EnumerateArray())
             {
                 var name = GetString(member, "name");
                 if (!string.IsNullOrWhiteSpace(name))
                 {
-                    AddDistinct(actors, name);
+                    PersonNames.Merge(credits, new PersonCredit(
+                        name,
+                        CreditRole.Actor,
+                        Character: GetString(member, "character"),
+                        Order: ParseInt(member, "order") ?? position));
                 }
 
-                if (actors.Count >= 12)
-                {
-                    break;
-                }
+                position++;
             }
         }
 
-        return (JoinDistinct(directors), JoinDistinct(writers), JoinDistinct(actors));
+        return credits;
+    }
+
+    private static CreditRole? MapCrewRole(string job) => job.Trim().ToLowerInvariant() switch
+    {
+        "director" => CreditRole.Director,
+        "screenplay" or "writer" or "story" or "teleplay" or "screenstory" => CreditRole.Writer,
+        "producer" or "executive producer" or "co-producer" or "associate producer" or "line producer" => CreditRole.Producer,
+        "original music composer" or "music" or "composer" => CreditRole.Composer,
+        "director of photography" => CreditRole.Cinematographer,
+        "editor" or "film editor" => CreditRole.Editor,
+        _ => null
+    };
+
+    private static string? JoinCredits(IReadOnlyList<PersonCredit> credits, CreditRole role)
+    {
+        var names = new List<string>();
+        foreach (var credit in credits)
+        {
+            if (credit.Role == role)
+            {
+                AddDistinct(names, credit.Name);
+            }
+        }
+
+        return JoinDistinct(names);
+    }
+
+    private static string? JoinTopActors(IReadOnlyList<PersonCredit> credits, int max)
+    {
+        var names = new List<string>();
+        foreach (var credit in credits.Where(c => c.Role == CreditRole.Actor).OrderBy(c => c.Order ?? int.MaxValue))
+        {
+            AddDistinct(names, credit.Name);
+            if (names.Count >= max)
+            {
+                break;
+            }
+        }
+
+        return JoinDistinct(names);
     }
 
     private static string? ParseUsCertification(JsonElement root)

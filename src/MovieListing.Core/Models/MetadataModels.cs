@@ -29,6 +29,9 @@ public sealed record TmdbMovie
     public string? ImdbId { get; init; }
     public double? VoteAverage { get; init; }
     public int? VoteCount { get; init; }
+
+    /// <summary>Full cast (in billing order, with characters) and mapped key crew from the TMDB credits block.</summary>
+    public IReadOnlyList<PersonCredit> Credits { get; init; } = [];
 }
 
 /// <summary>The subset of OMDb movie details that MovieListing stores.</summary>
@@ -79,6 +82,9 @@ public sealed class MovieMetadata
     public double? ImdbRating { get; set; }
     public int? ImdbVotes { get; set; }
     public string? PosterUrl { get; set; }
+
+    /// <summary>Structured people credits. Empty when a source supplied only the name-list strings above.</summary>
+    public IReadOnlyList<PersonCredit> Credits { get; set; } = [];
 }
 
 /// <summary>The subset of IMDb title details MovieListing stores when OMDb has no record for the title.</summary>

@@ -52,22 +52,27 @@ public static class NfoDocument
             root.Add(new XElement("genre", genre));
         }
 
-        foreach (var director in SplitPeople(metadata.Director))
+        foreach (var director in DirectorNames(metadata))
         {
             root.Add(new XElement("director", director));
         }
 
-        foreach (var writer in SplitPeople(metadata.Writers))
+        foreach (var writer in WriterNames(metadata))
         {
             root.Add(new XElement("credits", writer));
         }
 
         var order = 0;
-        foreach (var actor in SplitPeople(metadata.Actors))
+        foreach (var (actor, character) in ActorEntries(metadata))
         {
-            root.Add(new XElement("actor",
-                new XElement("name", actor),
-                new XElement("order", order.ToString(CultureInfo.InvariantCulture))));
+            var actorElement = new XElement("actor", new XElement("name", actor));
+            if (!string.IsNullOrWhiteSpace(character))
+            {
+                actorElement.Add(new XElement("role", character));
+            }
+
+            actorElement.Add(new XElement("order", order.ToString(CultureInfo.InvariantCulture)));
+            root.Add(actorElement);
             order++;
         }
 
@@ -157,6 +162,44 @@ public static class NfoDocument
             return null;
         }
 
+        var directors = CollectPeople(root, "director");
+        var writers = CollectPeople(root, "credits");
+        if (writers.Count == 0)
+        {
+            writers = CollectPeople(root, "writer");
+        }
+
+        var actorEntries = new List<(string Name, string? Character, int? Order)>();
+        var position = 0;
+        foreach (var element in root.Elements().Where(e => e.Name.LocalName.Equals("actor", StringComparison.OrdinalIgnoreCase)))
+        {
+            var name = PersonNames.Clean(ChildValue(element, "name") ?? element.Value);
+            if (name.Length > 0 && !name.Equals("N/A", StringComparison.OrdinalIgnoreCase))
+            {
+                var character = PersonNames.Clean(ChildValue(element, "role") ?? ChildValue(element, "character"));
+                var actorOrder = ParseInt(ChildValue(element, "order")) ?? position;
+                actorEntries.Add((name, character.Length == 0 ? null : character, actorOrder));
+            }
+
+            position++;
+        }
+
+        var credits = new List<PersonCredit>();
+        foreach (var director in directors)
+        {
+            PersonNames.Merge(credits, new PersonCredit(director, CreditRole.Director));
+        }
+
+        foreach (var writer in writers)
+        {
+            PersonNames.Merge(credits, new PersonCredit(writer, CreditRole.Writer));
+        }
+
+        foreach (var actor in actorEntries)
+        {
+            PersonNames.Merge(credits, new PersonCredit(actor.Name, CreditRole.Actor, actor.Character, actor.Order));
+        }
+
         var metadata = new MovieMetadata
         {
             Title = title,
@@ -167,16 +210,14 @@ public static class NfoDocument
             Premiered = ParseDate(ChildValue(root, "premiered") ?? ChildValue(root, "releasedate") ?? ChildValue(root, "aired")),
             RuntimeMinutes = ParseRuntime(ChildValue(root, "runtime")),
             RatedRaw = ChildValue(root, "mpaa") ?? ChildValue(root, "rated") ?? ChildValue(root, "customrating"),
-            Director = JoinChildren(root, "director"),
-            Writers = JoinChildren(root, "credits") ?? JoinChildren(root, "writer"),
-            Actors = string.Join(", ", root.Elements()
-                .Where(e => e.Name.LocalName.Equals("actor", StringComparison.OrdinalIgnoreCase))
-                .Select(e => ChildValue(e, "name") ?? e.Value.Trim())
-                .Where(v => !string.IsNullOrWhiteSpace(v))),
+            Director = JoinNames(directors),
+            Writers = JoinNames(writers),
+            Actors = JoinNames(actorEntries.Select(a => a.Name)),
             Language = JoinChildren(root, "language"),
             Country = JoinChildren(root, "country"),
             ImdbId = ParseImdbId(root),
-            TmdbId = ParseTmdbId(root)
+            TmdbId = ParseTmdbId(root),
+            Credits = credits
         };
 
         metadata.ParentalRating = ParentalRatings.Normalize(metadata.RatedRaw);
@@ -286,6 +327,78 @@ public static class NfoDocument
 
         var withoutInvalidChars = new string(value.Where(XmlConvert.IsXmlChar).ToArray());
         return Regex.Replace(withoutInvalidChars, @"\s+", " ").Trim();
+    }
+
+    private static IEnumerable<string> DirectorNames(MovieMetadata metadata)
+    {
+        var names = metadata.Credits
+            .Where(c => c.Role == CreditRole.Director)
+            .Select(c => Clean(c.Name))
+            .Where(n => n.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        return names.Count > 0 ? names : SplitPeople(metadata.Director);
+    }
+
+    private static IEnumerable<string> WriterNames(MovieMetadata metadata)
+    {
+        var names = metadata.Credits
+            .Where(c => c.Role == CreditRole.Writer)
+            .Select(c => Clean(c.Name))
+            .Where(n => n.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        return names.Count > 0 ? names : SplitPeople(metadata.Writers);
+    }
+
+    /// <summary>Cast in billing order with characters when the credits carry them, else the plain actor list.</summary>
+    private static IEnumerable<(string Name, string? Character)> ActorEntries(MovieMetadata metadata)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var entries = new List<(string Name, string? Character)>();
+        foreach (var credit in metadata.Credits
+                     .Where(c => c.Role == CreditRole.Actor)
+                     .OrderBy(c => c.Order ?? int.MaxValue))
+        {
+            var name = Clean(credit.Name);
+            if (name.Length == 0 || !seen.Add(name))
+            {
+                continue;
+            }
+
+            var character = Clean(credit.Character);
+            entries.Add((name, character.Length == 0 ? null : character));
+        }
+
+        if (entries.Count > 0)
+        {
+            return entries;
+        }
+
+        return SplitPeople(metadata.Actors).Select(name => (name, (string?)null));
+    }
+
+    private static List<string> CollectPeople(XElement root, string localName)
+    {
+        var names = new List<string>();
+        foreach (var element in root.Elements().Where(e => e.Name.LocalName.Equals(localName, StringComparison.OrdinalIgnoreCase)))
+        {
+            foreach (var name in PersonNames.Split(element.Value))
+            {
+                if (!names.Contains(name, StringComparer.OrdinalIgnoreCase))
+                {
+                    names.Add(name);
+                }
+            }
+        }
+
+        return names;
+    }
+
+    private static string? JoinNames(IEnumerable<string> names)
+    {
+        var list = names.Where(n => !string.IsNullOrWhiteSpace(n)).ToList();
+        return list.Count == 0 ? null : string.Join(", ", list);
     }
 
     private static IEnumerable<string> SplitPeople(string? value)

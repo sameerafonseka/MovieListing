@@ -69,6 +69,7 @@ public sealed class Movie
     public DateTime? MetadataFetchedUtc { get; set; }
 
     public List<MovieGenre> MovieGenres { get; set; } = [];
+    public List<MovieCredit> MovieCredits { get; set; } = [];
 }
 
 public sealed class MovieGenre

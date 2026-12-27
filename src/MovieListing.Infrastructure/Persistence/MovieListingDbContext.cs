@@ -9,6 +9,8 @@ public sealed class MovieListingDbContext(DbContextOptions<MovieListingDbContext
     public DbSet<LibraryFolder> LibraryFolders => Set<LibraryFolder>();
     public DbSet<Movie> Movies => Set<Movie>();
     public DbSet<MovieGenre> MovieGenres => Set<MovieGenre>();
+    public DbSet<Person> People => Set<Person>();
+    public DbSet<MovieCredit> MovieCredits => Set<MovieCredit>();
     public DbSet<Playlist> Playlists => Set<Playlist>();
     public DbSet<PlaylistItem> PlaylistItems => Set<PlaylistItem>();
 
@@ -61,6 +63,30 @@ public sealed class MovieListingDbContext(DbContextOptions<MovieListingDbContext
                 .WithOne(g => g.Movie)
                 .HasForeignKey(g => g.MovieId)
                 .OnDelete(DeleteBehavior.Cascade);
+            entity.HasMany(m => m.MovieCredits)
+                .WithOne(c => c.Movie)
+                .HasForeignKey(c => c.MovieId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<Person>(entity =>
+        {
+            entity.HasKey(p => p.Id);
+            entity.Property(p => p.Name).HasMaxLength(256).IsRequired();
+            entity.Property(p => p.NormalizedName).HasMaxLength(256).IsRequired();
+            entity.HasIndex(p => p.NormalizedName).IsUnique();
+        });
+
+        modelBuilder.Entity<MovieCredit>(entity =>
+        {
+            entity.HasKey(c => new { c.MovieId, c.PersonId, c.Role });
+            entity.Property(c => c.Character).HasMaxLength(512);
+            entity.Property(c => c.Job).HasMaxLength(256);
+            entity.HasIndex(c => new { c.PersonId, c.Role });
+            entity.HasOne(c => c.Person)
+                .WithMany(p => p.Credits)
+                .HasForeignKey(c => c.PersonId)
+                .OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<MovieGenre>(entity =>

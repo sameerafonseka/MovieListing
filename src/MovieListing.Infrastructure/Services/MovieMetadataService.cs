@@ -580,6 +580,7 @@ public sealed class MovieMetadataService(
         }
 
         MovieMapper.Apply(movie, metadata, sourceLabel);
+        await CreditStore.ApplyAsync(db, movie, metadata.Credits, ct).ConfigureAwait(false);
         movie.SourceId = sourceIdForState;
         movie.IsManualMatch = manual;
         if (parentsGuide is not null)
@@ -599,6 +600,7 @@ public sealed class MovieMetadataService(
         movie.PosterFileName = keepExistingPoster ? existingPoster : state.PosterFileName;
 
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        await CreditStore.RemoveOrphanPeopleAsync(db, ct).ConfigureAwait(false);
 
         return MetadataApplyResult.Matched(
             $"{movie.Title} updated from {sourceLabel}.",
@@ -755,6 +757,7 @@ public sealed class MovieMetadataService(
             }
 
             MovieMapper.Apply(movie, parsed, ExistingNfoSource);
+            await CreditStore.ApplyAsync(db, movie, parsed.Credits, ct).ConfigureAwait(false);
             movie.SourceId = parsed.ImdbId ?? parsed.TmdbId;
             movie.State = MetadataState.Matched;
             movie.ErrorMessage = null;
@@ -765,6 +768,7 @@ public sealed class MovieMetadataService(
             movie.PosterKeptExternal = state.PosterKeptExternal;
             movie.PosterFileName = state.PosterFileName;
             await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            await CreditStore.RemoveOrphanPeopleAsync(db, ct).ConfigureAwait(false);
 
             return MetadataApplyResult.Matched(
                 "Existing files kept. Movie details were imported from the existing NFO.",
@@ -1125,7 +1129,8 @@ public sealed class MovieMetadataService(
             ImdbId = omdb.ImdbId,
             ImdbRating = omdb.ImdbRating,
             ImdbVotes = omdb.ImdbVotes,
-            PosterUrl = omdb.PosterUrl
+            PosterUrl = omdb.PosterUrl,
+            Credits = PersonNames.FromNameLists(omdb.Director, omdb.Writers, omdb.Actors)
         };
     }
 
@@ -1154,7 +1159,10 @@ public sealed class MovieMetadataService(
             Country = tmdb.Country,
             ImdbId = tmdb.ImdbId,
             TmdbId = tmdb.TmdbId,
-            PosterUrl = tmdb.PosterUrl
+            PosterUrl = tmdb.PosterUrl,
+            Credits = tmdb.Credits.Count > 0
+                ? tmdb.Credits
+                : PersonNames.FromNameLists(tmdb.Director, tmdb.Writers, tmdb.Actors)
         };
     }
 
@@ -1174,7 +1182,8 @@ public sealed class MovieMetadataService(
             Actors = film.Actors,
             Language = film.Language,
             Country = film.Country,
-            PosterUrl = film.PosterUrl
+            PosterUrl = film.PosterUrl,
+            Credits = PersonNames.FromNameLists(film.Director, film.Writers, film.Actors)
         };
     }
 
@@ -1195,7 +1204,8 @@ public sealed class MovieMetadataService(
             ImdbId = title.ImdbId,
             ImdbRating = title.Rating,
             ImdbVotes = title.Votes,
-            PosterUrl = title.PosterUrl
+            PosterUrl = title.PosterUrl,
+            Credits = PersonNames.FromNameLists(title.Director, title.Writers, title.Actors)
         };
     }
 

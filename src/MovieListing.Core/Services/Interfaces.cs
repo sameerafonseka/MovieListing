@@ -48,6 +48,15 @@ public interface IMovieCatalogService
     Task<LibraryStats> GetStatsAsync(Guid? libraryId, Guid? playlistId, CancellationToken ct = default);
     Task<IReadOnlyList<string>> GetGenresAsync(Guid? libraryId = null, CancellationToken ct = default);
     Task<IReadOnlyList<string>> GetGenresAsync(Guid? libraryId, Guid? playlistId, CancellationToken ct = default);
+
+    /// <summary>People matching <paramref name="term"/> (empty lists the most-credited people) inside the given scope.</summary>
+    Task<IReadOnlyList<PersonSummary>> SearchPeopleAsync(string? term, Guid? libraryId = null, Guid? playlistId = null, int limit = 8, CancellationToken ct = default);
+
+    /// <summary>A person with the number of distinct films they are credited on across every library, or null.</summary>
+    Task<PersonSummary?> GetPersonAsync(Guid id, CancellationToken ct = default);
+
+    /// <summary>A film's credits with their people, grouped by role order and cast billing order.</summary>
+    Task<IReadOnlyList<MovieCredit>> GetMovieCreditsAsync(Guid movieId, CancellationToken ct = default);
 }
 
 public interface IPlaylistService

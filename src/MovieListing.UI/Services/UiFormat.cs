@@ -108,6 +108,40 @@ public static class UiFormat
         }
     }
 
+    /// <summary>Short role label used in chips, card badges and summaries.</summary>
+    public static string RoleName(CreditRole role) => role switch
+    {
+        CreditRole.Director => "Director",
+        CreditRole.Writer => "Writer",
+        CreditRole.Actor => "Cast",
+        CreditRole.Producer => "Producer",
+        CreditRole.Composer => "Composer",
+        CreditRole.Cinematographer => "Cinematographer",
+        CreditRole.Editor => "Editor",
+        _ => role.ToString()
+    };
+
+    /// <summary>Heading for a role group in a film's cast &amp; crew list.</summary>
+    public static string RoleHeading(CreditRole role) => role switch
+    {
+        CreditRole.Director => "Director",
+        CreditRole.Writer => "Writers",
+        CreditRole.Actor => "Cast",
+        CreditRole.Producer => "Producers",
+        CreditRole.Composer => "Composer",
+        CreditRole.Cinematographer => "Cinematography",
+        CreditRole.Editor => "Editor",
+        _ => role.ToString()
+    };
+
+    /// <summary>For example "Director, Writer · 6 films" for a person result.</summary>
+    public static string PersonMeta(PersonSummary person) =>
+        person.Roles.Count == 0
+            ? FilmCount(person.MovieCount)
+            : $"{string.Join(", ", person.Roles.Select(RoleName))} · {FilmCount(person.MovieCount)}";
+
+    public static string FilmCount(int count) => count == 1 ? "1 film" : $"{count} films";
+
     public static string Initials(string? title)
     {
         if (string.IsNullOrWhiteSpace(title)) return "?";
