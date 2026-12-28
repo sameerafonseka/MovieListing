@@ -10,4 +10,11 @@ public sealed class MovieListingOptions
     public string? DefaultLibraryPath { get; set; }
 
     public string OmdbBaseUrl { get; set; } = "https://www.omdbapi.com/";
+
+    /// <summary>
+    /// Optional "canonical=local" folder mappings, for example "D:\Films=/films". The canonical side is what
+    /// catalog.db stores; the local side is where the folder is mounted on this host. Leave empty when the
+    /// host uses the same paths as the catalog.
+    /// </summary>
+    public string[] PathMappings { get; set; } = [];
 }

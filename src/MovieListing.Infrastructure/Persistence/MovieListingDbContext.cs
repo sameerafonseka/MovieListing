@@ -1,9 +1,12 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using MovieListing.Core.Models;
 
 namespace MovieListing.Infrastructure.Persistence;
 
-public sealed class MovieListingDbContext(DbContextOptions<MovieListingDbContext> options) : DbContext(options)
+public sealed class MovieListingDbContext(
+    DbContextOptions<MovieListingDbContext> options,
+    PathMapper pathMapper) : DbContext(options)
 {
     public DbSet<Library> Libraries => Set<Library>();
     public DbSet<LibraryFolder> LibraryFolders => Set<LibraryFolder>();
@@ -14,8 +17,16 @@ public sealed class MovieListingDbContext(DbContextOptions<MovieListingDbContext
     public DbSet<Playlist> Playlists => Set<Playlist>();
     public DbSet<PlaylistItem> PlaylistItems => Set<PlaylistItem>();
 
+    internal string PathMappingKey => pathMapper.CacheKey;
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        // The catalog stores canonical folder paths so one catalog.db can be shared by hosts that mount the
+        // film folders at different locations (for example D:\Films on Windows and /films in a container).
+        var pathConverter = new ValueConverter<string, string>(
+            local => pathMapper.ToCanonical(local),
+            stored => pathMapper.ToPhysical(stored));
+
         modelBuilder.Entity<Library>(entity =>
         {
             entity.HasKey(l => l.Id);
@@ -30,7 +41,7 @@ public sealed class MovieListingDbContext(DbContextOptions<MovieListingDbContext
         modelBuilder.Entity<LibraryFolder>(entity =>
         {
             entity.HasKey(f => f.Id);
-            entity.Property(f => f.Path).HasMaxLength(1024).IsRequired();
+            entity.Property(f => f.Path).HasMaxLength(1024).IsRequired().HasConversion(pathConverter);
             entity.HasIndex(f => new { f.LibraryId, f.Path }).IsUnique();
             entity.HasMany(f => f.Movies)
                 .WithOne(m => m.LibraryFolder)
@@ -41,9 +52,9 @@ public sealed class MovieListingDbContext(DbContextOptions<MovieListingDbContext
         modelBuilder.Entity<Movie>(entity =>
         {
             entity.HasKey(m => m.Id);
-            entity.Property(m => m.FolderPath).HasMaxLength(1024).IsRequired();
+            entity.Property(m => m.FolderPath).HasMaxLength(1024).IsRequired().HasConversion(pathConverter);
             entity.Property(m => m.FolderName).HasMaxLength(512).IsRequired();
-            entity.Property(m => m.VideoFilePath).HasMaxLength(1024).IsRequired();
+            entity.Property(m => m.VideoFilePath).HasMaxLength(1024).IsRequired().HasConversion(pathConverter);
             entity.Property(m => m.VideoFileName).HasMaxLength(512).IsRequired();
             entity.Property(m => m.Title).HasMaxLength(512).IsRequired();
             entity.Property(m => m.OriginalTitle).HasMaxLength(512);
@@ -112,7 +123,7 @@ public sealed class MovieListingDbContext(DbContextOptions<MovieListingDbContext
         modelBuilder.Entity<PlaylistItem>(entity =>
         {
             entity.HasKey(i => new { i.PlaylistId, i.FolderPath });
-            entity.Property(i => i.FolderPath).HasMaxLength(1024).IsRequired();
+            entity.Property(i => i.FolderPath).HasMaxLength(1024).IsRequired().HasConversion(pathConverter);
             entity.HasIndex(i => i.FolderPath);
         });
     }

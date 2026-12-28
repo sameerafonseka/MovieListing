@@ -6,21 +6,23 @@ namespace MovieListing.Infrastructure.Services;
 
 public sealed class FileSystemService : IFileSystemService
 {
+    public bool SupportsLocalFileActions { get; } = DetectLocalFileActions();
+
     public Task<FolderBrowseResult> BrowseAsync(string? path, CancellationToken ct = default) => Task.Run(() => Browse(path), ct);
 
     public Task<bool> OpenFolderInExplorerAsync(string folderPath)
     {
         try
         {
-            if (!Directory.Exists(folderPath))
+            if (!SupportsLocalFileActions || !Directory.Exists(folderPath))
             {
                 return Task.FromResult(false);
             }
 
             var startInfo = new ProcessStartInfo
             {
-                FileName = "explorer.exe",
-                UseShellExecute = true
+                FileName = OperatingSystem.IsWindows() ? "explorer.exe" : OperatingSystem.IsMacOS() ? "open" : "xdg-open",
+                UseShellExecute = OperatingSystem.IsWindows()
             };
             startInfo.ArgumentList.Add(folderPath);
             Process.Start(startInfo);
@@ -36,6 +38,11 @@ public sealed class FileSystemService : IFileSystemService
     {
         try
         {
+            if (!SupportsLocalFileActions)
+            {
+                return Task.FromResult(VideoOpenResult.Failed);
+            }
+
             if (string.IsNullOrWhiteSpace(videoFilePath) || !File.Exists(videoFilePath))
             {
                 return Task.FromResult(VideoOpenResult.Missing);
@@ -59,6 +66,19 @@ public sealed class FileSystemService : IFileSystemService
         {
             return Task.FromResult(VideoOpenResult.Failed);
         }
+    }
+
+    private static bool DetectLocalFileActions()
+    {
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS())
+        {
+            return true;
+        }
+
+        // A Linux desktop session can open files with xdg-open; a headless container cannot.
+        return OperatingSystem.IsLinux() &&
+               (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DISPLAY")) ||
+                !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")));
     }
 
     private static FolderBrowseResult Browse(string? path)

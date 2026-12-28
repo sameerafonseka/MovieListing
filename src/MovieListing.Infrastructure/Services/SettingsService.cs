@@ -1,4 +1,3 @@
-using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -9,7 +8,6 @@ using MovieListing.Core.Services;
 
 namespace MovieListing.Infrastructure.Services;
 
-[SupportedOSPlatform("windows")]
 public sealed class SettingsService : ISettingsService
 {
     private static readonly byte[] OmdbEntropy = "MovieListing.OMDb.v1"u8.ToArray();
@@ -22,6 +20,7 @@ public sealed class SettingsService : ISettingsService
 
     private readonly MovieListingOptions _options;
     private readonly ILogger<SettingsService> _logger;
+    private readonly PortableSecretProtector _secrets;
     private readonly string _settingsPath;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
@@ -31,6 +30,7 @@ public sealed class SettingsService : ISettingsService
         _logger = logger;
         AppDataDirectory = Path.GetFullPath(options.AppDataDirectory);
         Directory.CreateDirectory(AppDataDirectory);
+        _secrets = new PortableSecretProtector(AppDataDirectory);
         DatabasePath = Path.Combine(AppDataDirectory, "catalog.db");
         _settingsPath = Path.Combine(AppDataDirectory, "settings.json");
     }
@@ -51,7 +51,13 @@ public sealed class SettingsService : ISettingsService
         try
         {
             var file = ReadFile();
-            return Unprotect(file?.ApiKeyProtected, OmdbEntropy, "OMDb API key");
+            return await ReadSecretAsync(
+                file,
+                f => f?.ApiKeyProtected,
+                (f, value) => f.ApiKeyProtected = value,
+                OmdbEntropy,
+                "OMDb API key",
+                ct).ConfigureAwait(false);
         }
         finally
         {
@@ -88,7 +94,13 @@ public sealed class SettingsService : ISettingsService
         try
         {
             var file = ReadFile();
-            return Unprotect(file?.TmdbCredentialProtected, TmdbEntropy, "TMDB credential");
+            return await ReadSecretAsync(
+                file,
+                f => f?.TmdbCredentialProtected,
+                (f, value) => f.TmdbCredentialProtected = value,
+                TmdbEntropy,
+                "TMDB credential",
+                ct).ConfigureAwait(false);
         }
         finally
         {
@@ -161,7 +173,7 @@ public sealed class SettingsService : ISettingsService
         return $"••••••••{suffix}";
     }
 
-    private static string? Protect(string? value, byte[] entropy)
+    private string? Protect(string? value, byte[] entropy)
     {
         var trimmed = value?.Trim();
         if (string.IsNullOrWhiteSpace(trimmed))
@@ -169,27 +181,68 @@ public sealed class SettingsService : ISettingsService
             return null;
         }
 
-        var protectedBytes = ProtectedData.Protect(Encoding.UTF8.GetBytes(trimmed), entropy, DataProtectionScope.CurrentUser);
-        return Convert.ToBase64String(protectedBytes);
+        return _secrets.Protect(trimmed, entropy);
     }
 
-    private string? Unprotect(string? protectedValue, byte[] entropy, string label)
+    private async Task<string?> ReadSecretAsync(
+        SettingsFile? file,
+        Func<SettingsFile?, string?> get,
+        Action<SettingsFile, string?> set,
+        byte[] entropy,
+        string label,
+        CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(protectedValue))
+        var token = file is null ? null : get(file);
+        if (string.IsNullOrWhiteSpace(token))
         {
             return null;
+        }
+
+        if (_secrets.TryUnprotect(token, entropy, out var value))
+        {
+            return value;
+        }
+
+        if (!token.StartsWith("v1.", StringComparison.Ordinal) &&
+            TryUnprotectLegacyDpapi(token, entropy, out value))
+        {
+            // Migrate old Windows-only DPAPI values to the portable key file so every host sharing this
+            // app data folder (including the Docker container) can read them.
+            try
+            {
+                set(file!, _secrets.Protect(value, entropy));
+                await WriteFileAsync(file!, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException or CryptographicException)
+            {
+                _logger.LogWarning(ex, "The saved {Label} could not be re-encrypted for other hosts.", label);
+            }
+
+            return value;
+        }
+
+        _logger.LogWarning("The saved {Label} could not be decrypted on this host. Save the key again here to use it.", label);
+        return null;
+    }
+
+    private static bool TryUnprotectLegacyDpapi(string token, byte[] entropy, out string value)
+    {
+        value = string.Empty;
+        if (!OperatingSystem.IsWindows())
+        {
+            return false;
         }
 
         try
         {
-            var protectedBytes = Convert.FromBase64String(protectedValue);
+            var protectedBytes = Convert.FromBase64String(token);
             var keyBytes = ProtectedData.Unprotect(protectedBytes, entropy, DataProtectionScope.CurrentUser);
-            return Encoding.UTF8.GetString(keyBytes);
+            value = Encoding.UTF8.GetString(keyBytes);
+            return true;
         }
-        catch (Exception ex) when (ex is CryptographicException or FormatException)
+        catch (Exception ex) when (ex is CryptographicException or FormatException or PlatformNotSupportedException)
         {
-            _logger.LogWarning(ex, "The saved {Label} could not be decrypted for the current Windows user.", label);
-            return null;
+            return false;
         }
     }
 

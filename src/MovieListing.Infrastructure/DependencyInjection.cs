@@ -14,24 +14,22 @@ public static class DependencyInjection
     /// <summary>Registers the host-agnostic services shared by the Blazor Server and future Hybrid apps.</summary>
     public static IServiceCollection AddMovieListing(this IServiceCollection services, Action<MovieListingOptions> configure)
     {
-        if (!OperatingSystem.IsWindows())
-        {
-            throw new PlatformNotSupportedException("MovieListing's local host currently targets Windows.");
-        }
-
         var options = new MovieListingOptions();
         configure(options);
         options.AppDataDirectory = Path.GetFullPath(options.AppDataDirectory);
         Directory.CreateDirectory(options.AppDataDirectory);
 
         services.AddSingleton(options);
+        services.AddSingleton(new PathMapper(options));
         services.AddSingleton<ISettingsService, SettingsService>();
         services.AddSingleton<IMovieFileStore, Storage.MovieFileStore>();
         services.AddSingleton<ILibraryJobService, LibraryJobService>();
         services.AddSingleton<ILibraryChangeNotifier, LibraryChangeNotifier>();
 
         var connectionString = $"Data Source={Path.Combine(options.AppDataDirectory, "catalog.db")};Default Timeout=10";
-        services.AddDbContextFactory<MovieListingDbContext>(builder => builder.UseSqlite(connectionString));
+        services.AddDbContextFactory<MovieListingDbContext>(builder => builder
+            .UseSqlite(connectionString)
+            .ReplaceService<Microsoft.EntityFrameworkCore.Infrastructure.IModelCacheKeyFactory, Persistence.PathMappingModelCacheKeyFactory>());
 
         services.AddScoped<ILibraryService, LibraryService>();
         services.AddScoped<ILibraryFolderService, LibraryFolderService>();
@@ -106,6 +104,12 @@ public static class DependencyInjection
         await EnsurePeopleSchemaAsync(db, ct).ConfigureAwait(false);
         await CreditStore.BackfillAsync(db, ct).ConfigureAwait(false);
         await db.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;", ct).ConfigureAwait(false);
+
+        // Reading the saved keys re-encrypts legacy Windows DPAPI entries with the portable key file so
+        // other hosts sharing this app data folder (such as the Docker container) can read them too.
+        var settings = scope.ServiceProvider.GetRequiredService<ISettingsService>();
+        await settings.GetOmdbApiKeyAsync(ct).ConfigureAwait(false);
+        await settings.GetTmdbCredentialAsync(ct).ConfigureAwait(false);
     }
 
     /// <summary>

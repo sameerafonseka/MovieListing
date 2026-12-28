@@ -129,10 +129,13 @@ public interface ILibraryJobService
 
 public interface IFileSystemService
 {
+    /// <summary>True when this host can open folders or hand a video file to a local player on its own desktop.</summary>
+    bool SupportsLocalFileActions { get; }
+
     Task<FolderBrowseResult> BrowseAsync(string? path, CancellationToken ct = default);
     Task<bool> OpenFolderInExplorerAsync(string folderPath);
 
-    /// <summary>Opens a film's video file with the default Windows player for its file type.</summary>
+    /// <summary>Opens a film's video file with the default player for its file type.</summary>
     Task<VideoOpenResult> OpenVideoAsync(string videoFilePath);
 }
 

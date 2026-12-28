@@ -1,0 +1,31 @@
+# Runs MovieListing.Server in a Linux container while reusing the Windows app's existing data and film folders.
+#
+# Both bind mounts point at the folders the Windows app already uses:
+#   %LOCALAPPDATA%\MovieListing  ->  /data   (catalog.db, settings.json, secret.key)
+#   D:\Films                     ->  /films  (your film folders, NFOs, posters and .movievault)
+#
+# If your films are on another drive or folder, change both the /films bind source and the matching
+# MovieListing__PathMappings__0 entry. The left side of the mapping is the path stored in catalog.db.
+#
+# Stop the Windows app before starting this container: both hosts must not write catalog.db at the same time.
+services:
+  movielisting:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: movielisting:local
+    container_name: movielisting
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:5187:5187"
+    environment:
+      MovieListing__AppDataDirectory: /data
+      MovieListing__DefaultLibraryPath: /films
+      MovieListing__PathMappings__0: 'D:\Films=/films'
+    volumes:
+      - type: bind
+        source: ${LOCALAPPDATA}\MovieListing
+        target: /data
+      - type: bind
+        source: D:\Films
+        target: /films

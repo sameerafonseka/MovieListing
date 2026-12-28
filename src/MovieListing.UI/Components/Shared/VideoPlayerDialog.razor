@@ -22,18 +22,21 @@
             }
             <div class="modal-card__actions">
                 <button type="button" class="btn btn--ghost" @onclick="Close">Close</button>
-                <button type="button" class="btn btn--primary" @onclick="OpenDefaultPlayerAsync" disabled="@_fallbackBusy">
-                    @if (_fallbackBusy)
-                    {
-                        <span class="spinner" aria-hidden="true"></span>
-                        <span>Opening…</span>
-                    }
-                    else
-                    {
-                        <Icon Name="external" Size="16" />
-                        <span>Open in default Windows player</span>
-                    }
-                </button>
+                @if (FileSystem.SupportsLocalFileActions)
+                {
+                    <button type="button" class="btn btn--primary" @onclick="OpenDefaultPlayerAsync" disabled="@_fallbackBusy">
+                        @if (_fallbackBusy)
+                        {
+                            <span class="spinner" aria-hidden="true"></span>
+                            <span>Opening…</span>
+                        }
+                        else
+                        {
+                            <Icon Name="external" Size="16" />
+                            <span>Open in default player</span>
+                        }
+                    </button>
+                }
             </div>
         }
         else
@@ -132,17 +135,20 @@
     private void ShowError(int code)
     {
         _failed = true;
-        _errorMessage = code switch
+        var reason = code switch
         {
-            2 => "The film could not be loaded from disk. The file may have moved, or the drive may be unavailable. You can open it in your default Windows player instead.",
-            3 or 4 => "This video format can't be played in the browser. MKV, AVI, WMV and HEVC files often can't be played here. You can open it in your default Windows player instead.",
-            _ => "This film couldn't be played in MovieListing. You can open it in your default Windows player instead."
+            2 => "The film could not be loaded from disk. The file may have moved, or the drive may be unavailable.",
+            3 or 4 => "This video format can't be played in the browser. MKV, AVI, WMV and HEVC files often can't be played here.",
+            _ => "This film couldn't be played in MovieListing."
         };
+        _errorMessage = FileSystem.SupportsLocalFileActions
+            ? reason + " You can open it in your default player instead."
+            : reason;
     }
 
     private async Task OpenDefaultPlayerAsync()
     {
-        if (_fallbackBusy) return;
+        if (_fallbackBusy || !FileSystem.SupportsLocalFileActions) return;
         _fallbackBusy = true;
         _fallbackError = null;
         try
@@ -156,7 +162,7 @@
 
             _fallbackError = result == VideoOpenResult.Missing
                 ? "The video file is no longer at its saved location. Run Scan & fetch info to refresh the library."
-                : "Windows couldn't open this video file with its default player. Check that a video player is installed for this file type.";
+                : "The default player couldn't open this video file. Check that a video player is installed for this file type.";
         }
         catch (Exception ex)
         {

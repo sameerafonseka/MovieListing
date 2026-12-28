@@ -168,7 +168,7 @@ else
             <div class="settings-section__intro">
                 <h2 id="omdb-heading">OMDb API key</h2>
                 <p>OMDb supplies IMDb ratings and votes, US parental ratings, plot, cast, runtime and poster images.</p>
-                <p>The key stays on this PC. It is encrypted for your Windows account and never written into film folders or sent to the browser after saving.</p>
+                <p>The key stays on this PC. It is encrypted with a key stored in MovieListing's app data folder and never written into film folders or sent to the browser after saving.</p>
                 <p><a class="inline-link" href="https://www.omdbapi.com/apikey.aspx" target="_blank" rel="noopener noreferrer">Get a free OMDb key <Icon Name="external" Size="14" /></a></p>
             </div>
             <div class="settings-section__body">
@@ -244,7 +244,7 @@ else
             <div class="settings-section__intro">
                 <h2 id="tmdb-heading">TMDB API key</h2>
                 <p>TMDB is an optional metadata source for films that OMDb cannot find. <strong>Fix match</strong> can search TMDB and save its title, plot, cast, genres, runtime and poster.</p>
-                <p>Paste either a TMDB API key (v3) or an API Read Access Token (v4). It stays encrypted for your Windows account like the OMDb key.</p>
+                <p>Paste either a TMDB API key (v3) or an API Read Access Token (v4). It is encrypted in the same way as the OMDb key.</p>
                 <p><a class="inline-link" href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener noreferrer">Get a free TMDB key or token <Icon Name="external" Size="14" /></a></p>
             </div>
             <div class="settings-section__body">
@@ -320,7 +320,7 @@ else
             <div class="settings-section__intro">
                 <h2 id="playback-heading">Playback</h2>
                 <p>Choose what happens when you press <strong>Play</strong> on a film page.</p>
-                <p>In-app playback streams the file from disk. Browsers can play MP4 (H.264/AAC), WebM and some MOV/M4V files; MKV, AVI, WMV, MPEG, TS and HEVC files open in your default Windows player instead.</p>
+                <p>In-app playback streams the file from disk. Browsers can play MP4 (H.264/AAC), WebM and some MOV/M4V files; MKV, AVI, WMV, MPEG, TS and HEVC files open in your default player instead.</p>
             </div>
             <div class="settings-section__body">
                 @if (!string.IsNullOrWhiteSpace(_playbackMessage))
@@ -330,6 +330,10 @@ else
                 @if (!string.IsNullOrWhiteSpace(_playbackError))
                 {
                     <p class="inline-alert inline-alert--error" role="alert"><Icon Name="alert" />@_playbackError</p>
+                }
+                @if (!FileSystem.SupportsLocalFileActions)
+                {
+                    <p class="inline-alert inline-alert--info"><Icon Name="info" /><span>This MovieListing host cannot open folders or a local video player. Films are played in MovieListing here; the setting below applies when the app runs on a desktop.</span></p>
                 }
 
                 <div class="playback-options" role="radiogroup" aria-labelledby="playback-heading">
@@ -346,19 +350,22 @@ else
                             <span class="playback-option__check" aria-hidden="true"><Icon Name="check" Size="16" /></span>
                         }
                     </button>
-                    <button type="button" class="playback-option @(_playbackMode == PlaybackMode.DefaultPlayer ? "is-selected" : string.Empty)"
-                            role="radio" aria-checked="@(_playbackMode == PlaybackMode.DefaultPlayer ? "true" : "false")"
-                            disabled="@_playbackBusy" @onclick="() => SavePlaybackModeAsync(PlaybackMode.DefaultPlayer)">
-                        <span class="playback-option__icon"><Icon Name="external" Size="18" /></span>
-                        <span class="playback-option__copy">
-                            <strong>Open in default Windows player</strong>
-                            <small>Hand the video file to whatever player Windows uses for its file type, such as Films &amp; TV or VLC.</small>
-                        </span>
-                        @if (_playbackMode == PlaybackMode.DefaultPlayer)
-                        {
-                            <span class="playback-option__check" aria-hidden="true"><Icon Name="check" Size="16" /></span>
-                        }
-                    </button>
+                    @if (FileSystem.SupportsLocalFileActions)
+                    {
+                        <button type="button" class="playback-option @(_playbackMode == PlaybackMode.DefaultPlayer ? "is-selected" : string.Empty)"
+                                role="radio" aria-checked="@(_playbackMode == PlaybackMode.DefaultPlayer ? "true" : "false")"
+                                disabled="@_playbackBusy" @onclick="() => SavePlaybackModeAsync(PlaybackMode.DefaultPlayer)">
+                            <span class="playback-option__icon"><Icon Name="external" Size="18" /></span>
+                            <span class="playback-option__copy">
+                                <strong>Open in default player</strong>
+                                <small>Hand the video file to whatever player this computer uses for its file type, such as Films &amp; TV or VLC.</small>
+                            </span>
+                            @if (_playbackMode == PlaybackMode.DefaultPlayer)
+                            {
+                                <span class="playback-option__check" aria-hidden="true"><Icon Name="check" Size="16" /></span>
+                            }
+                        </button>
+                    }
                 </div>
 
                 <p class="settings-footnote">The setting is saved on this PC and applies to both the web and desktop apps.</p>
@@ -415,9 +422,12 @@ else
                     <div><dt>App data</dt><dd><code>@AppSettings.AppDataDirectory</code></dd></div>
                     <div><dt>Catalog index</dt><dd><code>@AppSettings.DatabasePath</code></dd></div>
                 </dl>
-                <div class="data-actions">
-                    <button type="button" class="btn btn--secondary" @onclick="OpenAppDataAsync"><Icon Name="folder-open" Size="17" /> Open app data folder</button>
-                </div>
+                @if (FileSystem.SupportsLocalFileActions)
+                {
+                    <div class="data-actions">
+                        <button type="button" class="btn btn--secondary" @onclick="OpenAppDataAsync"><Icon Name="folder-open" Size="17" /> Open app data folder</button>
+                    </div>
+                }
                 <p class="settings-footnote">Local only. MovieListing listens on this PC's loopback address and has no accounts or network sharing.</p>
             </div>
         </section>
@@ -569,7 +579,7 @@ else
             await LoadLibrariesAsync();
             _keyState = await keyTask;
             _tmdbKeyState = await tmdbKeyTask;
-            _playbackMode = await playbackTask;
+            _playbackMode = FileSystem.SupportsLocalFileActions ? await playbackTask : PlaybackMode.InBrowser;
         }
         catch (Exception ex)
         {
@@ -789,7 +799,7 @@ else
             _apiKeyDraft = string.Empty;
             _showKey = false;
             _keyState = await AppSettings.GetOmdbKeyStateAsync();
-            _keyMessage = "API key saved and encrypted for your Windows account.";
+            _keyMessage = "API key saved and encrypted in MovieListing's app data folder.";
         }
         catch (Exception ex)
         {
@@ -883,7 +893,7 @@ else
             _tmdbDraft = string.Empty;
             _showTmdbKey = false;
             _tmdbKeyState = await AppSettings.GetTmdbKeyStateAsync();
-            _tmdbMessage = "TMDB key saved and encrypted for your Windows account.";
+            _tmdbMessage = "TMDB key saved and encrypted in MovieListing's app data folder.";
         }
         catch (Exception ex)
         {
@@ -969,7 +979,7 @@ else
             _playbackMode = mode;
             _playbackMessage = mode == PlaybackMode.InBrowser
                 ? "Films will play inside MovieListing."
-                : "Films will open in your default Windows player.";
+                : "Films will open in your default player.";
         }
         catch (Exception ex)
         {

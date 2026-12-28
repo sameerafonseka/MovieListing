@@ -76,7 +76,11 @@ internal sealed class TestApp : IAsyncDisposable
 
     public static Task<TestApp> CreateAsync(TempDirectory temp) => CreateAsyncWithOmdbAsync(temp, new FakeOmdbClient());
 
-    public static async Task<TestApp> CreateAsyncWithOmdbAsync(TempDirectory temp, FakeOmdbClient fakeOmdb, string appDataFolderName = "appdata")
+    public static async Task<TestApp> CreateAsyncWithOmdbAsync(
+        TempDirectory temp,
+        FakeOmdbClient fakeOmdb,
+        string appDataFolderName = "appdata",
+        string[]? pathMappings = null)
     {
         var appData = Path.Combine(temp.Path, appDataFolderName);
         var library = Path.Combine(temp.Path, "library");
@@ -90,6 +94,7 @@ internal sealed class TestApp : IAsyncDisposable
             options.AppDataDirectory = appData;
             options.DefaultLibraryPath = library;
             options.OmdbBaseUrl = "https://omdb.test.invalid/";
+            options.PathMappings = pathMappings ?? [];
         });
         // Replace the network clients with deterministic test doubles registered after the real ones.
         services.AddSingleton<IOmdbClient>(fakeOmdb);

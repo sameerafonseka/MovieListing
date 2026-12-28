@@ -7,7 +7,8 @@ namespace MovieListing.Infrastructure.Services;
 
 public sealed class LibraryFolderService(
     IDbContextFactory<MovieListingDbContext> dbFactory,
-    ILibraryChangeNotifier notifier) : ILibraryFolderService
+    ILibraryChangeNotifier notifier,
+    PathMapper pathMapper) : ILibraryFolderService
 {
     public async Task<IReadOnlyList<LibraryFolder>> GetFoldersAsync(Guid libraryId, CancellationToken ct = default)
     {
@@ -30,7 +31,8 @@ public sealed class LibraryFolderService(
         try
         {
             var expanded = Environment.ExpandEnvironmentVariables(path.Trim().Trim('"'));
-            normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(expanded));
+            // Accept both the local mounted path (/films/Movies) and the canonical catalog path (D:\Films\Movies).
+            normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(pathMapper.ToPhysical(expanded)));
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {

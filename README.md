@@ -25,7 +25,7 @@ MovieListing was created to address four practical needs:
 - Matches from TMDB or films.lk save their provider ID in `.movievault/movie.json` (TMDB also writes a standard `tmdb` unique ID into `movie.nfo`), so **Refresh details** keeps using the same source instead of searching OMDb again.
 - If a poster URL is missing or returns an error such as 404, MovieListing retries with the film's primary IMDb image (when it has an IMDb ID), then falls back to films.lk for Sinhala films. films.lk posters are saved without their white films.lk footer strip. A missing IMDb rating/vote count is also filled from IMDb when OMDb returns `N/A`; refresh an already-saved film to backfill it.
 - Existing `movie.nfo` or `poster.jpg` files are backed up to `.movievault/backups/<timestamp>/` before being replaced during a fetch, so nothing is deleted. Films from an earlier version still marked **Needs a file decision** are picked up on the next **Scan & fetch info**. Choosing **Use existing files** keeps the pre-existing files instead.
-- **Play:** the film page has a **Play** button. In **Settings → Playback**, choose whether films play in MovieListing's built-in in-app player (default) or open in the default Windows player (Films & TV, VLC, or whatever is associated with the file type). In-app playback streams the file from disk with seeking and fullscreen. Browsers can play MP4 (H.264/AAC), WebM and some MOV/M4V files, so MKV, AVI, WMV, MPEG, TS and other containers open in the default Windows player automatically with a note explaining why. If in-app playback fails for a codec the browser can't decode (such as HEVC), the player dialog offers **Open in default Windows player**. A missing file shows an inline error suggesting a library rescan.
+- **Play:** the film page has a **Play** button. In **Settings → Playback**, choose whether films play in MovieListing's built-in in-app player (default) or open in the default player (such as Films & TV or VLC on Windows). In-app playback streams the file from disk with seeking and fullscreen. Browsers can play MP4 (H.264/AAC), WebM and some MOV/M4V files, so MKV, AVI, WMV, MPEG, TS and other containers open in the default player automatically with a note explaining why. If in-app playback fails for a codec the browser can't decode (such as HEVC), the player dialog offers **Open in default player**. A missing file shows an inline error suggesting a library rescan. In a headless Docker container, only in-app playback is offered.
 - **Watch trailer:** the film page has a **Watch trailer** button that plays the film's YouTube trailer in a dialog (with a *Watch on YouTube* link, or a *Search on YouTube* fallback when no trailer is found). Trailers come from TMDB: the trailer URL is saved in `movie.nfo` (`<trailer>`) and the catalog, and looked up on first click for films matched before trailers existed. When a TMDB key is configured, OMDb- and IMDb-matched films are also enriched by IMDb ID through TMDB on **Fix match** and every **Refresh details**/fetch: the trailer, TMDB ID, tagline and TMDB's richer credits (cast with characters and billing order, plus producer, composer, cinematographer and editor) are merged in, while OMDb stays the source for its own fields (title, plot, rating, poster). TMDB failures never fail the OMDb match.
 - Refresh or re-fetch individual films from the detail page.
 - Remove an individual film from MovieListing's index from its detail page. Removal applies to every library and leaves the folder, video, `movie.nfo`, poster and backups on disk untouched; the next library scan discovers the folder again.
@@ -38,6 +38,7 @@ MovieListing was created to address four practical needs:
 - An OMDb API key: <https://www.omdbapi.com/apikey.aspx>
 - Optional: a TMDB API key (v3) or API Read Access Token (v4) to use TMDB in Fix match, to look up trailers, and to enrich OMDb/IMDb matches with TMDB credits and the trailer: <https://www.themoviedb.org/settings/api>. films.lk in Fix match needs no key; without a TMDB key the trailer dialog offers a YouTube search link instead.
 - To build the desktop host: the .NET MAUI Windows workload (`dotnet workload install maui-windows`). Running the published desktop app also requires the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) (already present on Windows 11).
+- Optional for containers: WSL 2.9.3 or newer with `wslc`, or Docker Desktop with Linux containers enabled (see [Containers](#containers)).
 
 In-app playback streams video only to the player inside MovieListing (the web host serves it over its loopback address, and the desktop app answers it in-process). The web app listens only on `http://127.0.0.1:5187` and has no accounts or network sharing.
 
@@ -63,7 +64,92 @@ dotnet run --project src\MovieListing.Desktop
 
 `MovieListing.Desktop` is a .NET MAUI Blazor Hybrid Windows app that reuses the same `MovieListing.UI` components and `MovieListing.Infrastructure` services as the web host. It needs no local web server or port; posters are served in-process through `BlazorWebView`'s web-resource interception.
 
-By default it shares `catalog.db` and the DPAPI-protected OMDb key in `%LOCALAPPDATA%\MovieListing` with the web app, so libraries you already created appear in both. Avoid running a scan or fetch in both hosts at the same time. The desktop host also reads `MovieListing__DefaultLibraryPath` (default `D:\Films`), `MovieListing__AppDataDirectory` and `MovieListing__OmdbBaseUrl` from the environment.
+By default it shares `catalog.db`, `settings.json` and `secret.key` in `%LOCALAPPDATA%\MovieListing` with the web app, so libraries you already created appear in both. Avoid running a scan or fetch in both hosts at the same time. The desktop host also reads `MovieListing__DefaultLibraryPath` (default `D:\Films`), `MovieListing__AppDataDirectory` and `MovieListing__OmdbBaseUrl` from the environment.
+
+## Containers
+
+The web host can run as a Linux container using **WSL Containers (`wslc`)** or Docker while continuing to use the same Windows app-data and film folders. Stop the Windows app (web or desktop) before starting the container, because only one host should write `catalog.db` at a time.
+
+- `%LOCALAPPDATA%\MovieListing` is mounted at `/data` (`catalog.db`, `settings.json`, `secret.key`).
+- `D:\Films` is mounted at `/films` (your film folders, NFOs, posters and `.movievault`).
+- `MovieListing__PathMappings__0='D:\Films=/films'` maps the paths stored in `catalog.db` to the container mount.
+
+Adjust those paths if your folders differ; add `MovieListing__PathMappings__1`, `__2`, … and matching `/films` mounts for more drives.
+
+### WSL Containers (wslc)
+
+`wslc` ships with WSL 2.9.3 or newer (`wsl --update`; confirm with `wslc version`). It has no Docker Compose support, so use the included PowerShell script or the manual commands below. Both build the same `Dockerfile`.
+
+```powershell
+.\run-wslc.ps1
+```
+
+The script builds the image, mounts `%LOCALAPPDATA%\MovieListing` at `/data` and `D:\Films` at `/films`, maps `D:\Films=/films`, publishes the app on `http://127.0.0.1:5187` (wslc's default port binding is loopback), and prints the log and stop commands. If PowerShell blocks local scripts, run it with `powershell -ExecutionPolicy Bypass -File .\run-wslc.ps1`. Options:
+
+```powershell
+# Different film folder or drive
+.\run-wslc.ps1 -FilmsPath 'E:\Movies' -CatalogFilmsPath 'E:\Movies'
+
+# Reuse an existing image without rebuilding
+.\run-wslc.ps1 -NoBuild
+
+# Force a clean image build
+.\run-wslc.ps1 -Rebuild
+```
+
+If the container cannot reach OMDb or TMDB because of an untrusted certificate (common on company networks that inspect TLS), export your organization's root CA and pass it with `-CaCertificatePath`. The script converts it to PEM, mounts it into the container and runs `update-ca-certificates` before the app starts. A folder containing `.cer`, `.crt` or `.pem` files also works.
+
+```powershell
+$ca = Get-ChildItem Cert:\LocalMachine\Root, Cert:\CurrentUser\Root |
+    Where-Object { $_.Subject -like '*Corp-Root-CA*' } | Select-Object -First 1
+New-Item -ItemType Directory -Force -Path "$env:LOCALAPPDATA\MovieListing-wslc-ca" | Out-Null
+Export-Certificate -Cert $ca -FilePath "$env:LOCALAPPDATA\MovieListing-wslc-ca\corp-root-ca.cer"
+.\run-wslc.ps1 -CaCertificatePath "$env:LOCALAPPDATA\MovieListing-wslc-ca\corp-root-ca.cer"
+```
+
+Equivalent manual commands:
+
+```powershell
+wslc build -t movielisting:local .
+wslc run -d --rm --name movielisting -p 5187:5187 `
+  -e "MovieListing__AppDataDirectory=/data" `
+  -e "MovieListing__DefaultLibraryPath=/films" `
+  -e "MovieListing__PathMappings__0=D:\Films=/films" `
+  -v "$env:LOCALAPPDATA\MovieListing:/data" `
+  -v "D:\Films:/films" `
+  movielisting:local
+```
+
+Then open <http://127.0.0.1:5187>. Useful commands:
+
+```powershell
+wslc container logs movielisting
+wslc container stop movielisting
+wslc image list
+```
+
+`wslc settings` controls the default port binding (`session.defaultBindingAddress`, loopback `127.0.0.1` by default). If you changed it to `0.0.0.0`, the app will be reachable from other machines on your network; keep it at `127.0.0.1`.
+
+### Docker
+
+With Docker Desktop (Linux containers), the provided `docker-compose.yml` uses the same mounts, environment variables and mapping:
+
+```powershell
+docker compose up -d --build
+```
+
+Then open <http://127.0.0.1:5187>. The Compose file publishes the port to host loopback only. Edit the paths in `docker-compose.yml` if your folders differ.
+
+### How sharing works
+
+- **Same catalog and playlists.** `catalog.db` stores canonical Windows paths such as `D:\Films\Movie (2025)`. With a path mapping configured, the container reads and writes them as `/films/Movie (2025)`, so the existing Windows catalog, libraries and playlists continue to work in both places. Folders added in the container as `/films` (or `D:\Films`) are stored in the same canonical form.
+- **Same API keys.** Starting the updated Windows app once migrates old Windows DPAPI-encrypted keys in `settings.json` to AES-GCM encryption using `secret.key` in the app-data folder, which the Linux container can read as well. If the container starts first, its Settings page simply asks for the keys again; saving them there writes the shared format.
+- **Film files stay shared.** `movie.nfo`, posters and `.movievault` remain inside the film folders, so metadata fetched in the container is immediately usable by the Windows apps and vice versa. films.lk poster footer cropping uses a Windows-only imaging library and is skipped in the container.
+
+Container limits:
+
+- **Open folder** and **Open in default player** are hidden because there is no desktop session inside the container. **Play** uses in-app browser playback; formats the browser cannot decode still show the unsupported-format message.
+- No authentication is built in. Keep the port bound to `127.0.0.1` and do not expose the container to a network or the internet.
 
 ## Releases
 
@@ -122,9 +208,10 @@ $env:MovieListing__AppDataDirectory = 'D:\Somewhere\MovieListingData'
 $env:MovieListing__DefaultLibraryPath = 'E:\Movies'
 ```
 
-- **App data** defaults to `%LOCALAPPDATA%\MovieListing` and holds `catalog.db` (the SQLite index) and `settings.json` (the encrypted OMDb and TMDB keys and the playback setting).
+- **App data** defaults to `%LOCALAPPDATA%\MovieListing` and holds `catalog.db` (the SQLite index), `settings.json` (the encrypted OMDb and TMDB keys and the playback setting) and `secret.key` (the local encryption key).
 - Existing catalogs are upgraded automatically on startup: folders already configured are moved into a default library named **Movies**, and new indexes allow folders to be shared between libraries. People and credits are added too and backfilled from each film's already-saved director, writer and cast names, so no re-fetch is needed; characters, billing order and extra crew roles arrive when a film is refreshed or matched with TMDB.
-- API keys are encrypted with Windows DPAPI for the current Windows user.
+- API keys are encrypted with AES-GCM using `secret.key` in the app data folder, so every host sharing that folder can read them. Older Windows DPAPI-encrypted keys are migrated automatically when the updated app starts on Windows. Keep `secret.key` private together with `settings.json`.
+- `MovieListing__PathMappings__N` (an array in configuration) translates paths stored in `catalog.db` to the local host, for example `MovieListing__PathMappings__0=D:\Films=/films`. Leave it empty when the host uses the same paths as the catalog (the normal Windows setup).
 - Library folders and the catalog index can be rebuilt from the files saved in film folders.
 
 ## Project layout
@@ -134,18 +221,21 @@ src/
   MovieListing.Core/            Domain models, parser, matcher-independent contracts, UI-agnostic interfaces
   MovieListing.Infrastructure/  SQLite/EF Core, scanner, OMDb/TMDB/films.lk clients, NFO writer/reader, file ownership, job runner
   MovieListing.UI/              Razor Class Library: pages, shared components, styles, local fonts
-  MovieListing.Server/          Blazor Web App host, poster endpoint, local settings
+  MovieListing.Server/          Blazor Web App host, poster and video endpoints, local settings
   MovieListing.Desktop/         .NET MAUI Blazor Hybrid Windows desktop host
 tests/
-  MovieListing.Tests/           Parser, matcher, NFO, file ownership and metadata pipeline tests
+  MovieListing.Tests/           Parser, matcher, NFO, file ownership, path mapping and metadata pipeline tests
+Dockerfile                      Linux container image for MovieListing.Server
+docker-compose.yml              Docker Desktop setup that reuses the Windows app-data and film folders
+run-wslc.ps1                    Builds and runs the same image with WSL Containers (wslc)
 ```
 
 The UI and core services are kept separate from the hosts so both the web app and the .NET MAUI Blazor Hybrid Windows app reference `MovieListing.UI` and register the same services. Host-specific pieces are abstracted:
 
 - `IPosterUrlProvider` — the web host streams `/posters/{id}`; the desktop host answers private `https://posters.movielisting.invalid/...` URLs in-process through `BlazorWebView.WebResourceRequested`.
-- `IFileSystemService` — folder browsing and opening Explorer (the shared Windows implementation works in both hosts).
+- `IFileSystemService` — folder browsing and opening folders or playing a video in the default player (hidden automatically on headless hosts such as the Docker container).
 - `LibraryViewState` — scoped per browser circuit in the web host; singleton in the desktop host.
-- `ISettingsService` / `MovieListingOptions` — app data paths can be redirected by any host.
+- `ISettingsService` / `MovieListingOptions` — app data paths and canonical-to-local path mappings can be redirected by any host.
 
 ## Tests
 

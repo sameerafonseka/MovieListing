@@ -166,9 +166,12 @@ else
                 <button type="button" class="btn btn--secondary" @onclick="() => _playlistPickerOpen = true" disabled="@busy">
                     <Icon Name="playlist" Size="17" /> Add to playlist
                 </button>
-                <button type="button" class="btn btn--ghost" @onclick="OpenFolderAsync" disabled="@busy">
-                    <Icon Name="folder-open" Size="17" /> Open folder
-                </button>
+                @if (FileSystem.SupportsLocalFileActions)
+                {
+                    <button type="button" class="btn btn--ghost" @onclick="OpenFolderAsync" disabled="@busy">
+                        <Icon Name="folder-open" Size="17" /> Open folder
+                    </button>
+                }
                 <button type="button" class="btn btn--ghost detail-remove-btn" @onclick="() => _removeOpen = true" disabled="@busy">
                     <Icon Name="trash" Size="17" /> Remove from library
                 </button>
@@ -846,10 +849,11 @@ else
         _error = null;
         var movie = _movie;
 
+        var canLaunchLocal = FileSystem.SupportsLocalFileActions;
         PlaybackMode mode;
         try
         {
-            mode = await AppSettings.GetPlaybackModeAsync();
+            mode = canLaunchLocal ? await AppSettings.GetPlaybackModeAsync() : PlaybackMode.InBrowser;
         }
         catch (Exception)
         {
@@ -870,6 +874,14 @@ else
                 _videoOpen = true;
                 return;
             }
+
+            if (!canLaunchLocal)
+            {
+                var extension = Path.GetExtension(movie.VideoFileName).TrimStart('.').ToUpperInvariant();
+                var label = string.IsNullOrWhiteSpace(extension) ? "This video format" : $"{extension} files";
+                _error = $"{label} can't be played in the browser, and opening the default player is not available from this MovieListing host.";
+                return;
+            }
         }
 
         var result = await FileSystem.OpenVideoAsync(movie.VideoFilePath);
@@ -888,7 +900,7 @@ else
         _error = result switch
         {
             VideoOpenResult.Missing => "The video file is no longer at its saved location. The folder may have moved or the drive may be unavailable — run Scan & fetch info to refresh the library.",
-            VideoOpenResult.Failed => "Windows couldn't open this video file with its default player. Check that a video player is installed for this file type.",
+            VideoOpenResult.Failed => "The default video player couldn't open this file. Check that a video player is installed for this file type.",
             _ => null
         };
     }
