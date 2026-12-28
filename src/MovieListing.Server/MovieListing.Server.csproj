@@ -1,9 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
 
   <ItemGroup>
-    <ProjectReference Include="..\MovieListing.Core\MovieListing.Core.csproj" />
-    <ProjectReference Include="..\MovieListing.Infrastructure\MovieListing.Infrastructure.csproj" />
-    <ProjectReference Include="..\MovieListing.UI\MovieListing.UI.csproj" />
+    <ProjectReference Include="..\MovieListing.WebHost\MovieListing.WebHost.csproj" />
   </ItemGroup>
 
   <PropertyGroup>
@@ -11,6 +9,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <BlazorDisableThrowNavigationException>true</BlazorDisableThrowNavigationException>
+    <!-- The Razor components live in MovieListing.WebHost; the entry project still needs the Blazor framework static assets. -->
+    <RequiresAspNetWebAssets>true</RequiresAspNetWebAssets>
   </PropertyGroup>
 
 </Project>

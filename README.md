@@ -1,6 +1,6 @@
 # MovieListing
 
-A local-only film catalog for Windows, built with Blazor Server and .NET 10. Point it at a folder of films, fetch details from OMDb, and browse a poster library with IMDb, parental-rating and other filters. Metadata is saved in a generic format that Jellyfin, Plex and Kodi can read.
+A local-only film catalog for Windows, built with Blazor Server and .NET 10. Point it at a folder of films, fetch details from OMDb, and browse a poster library with IMDb, parental-rating and other filters. Metadata is saved in a generic format that Jellyfin, Plex and Kodi can read. A Windows tray host keeps it running quietly in the notification area and opens the catalog in your default browser, with no Windows service to install.
 
 ## Motivation
 
@@ -40,7 +40,7 @@ MovieListing was created to address four practical needs:
 - To build the desktop host: the .NET MAUI Windows workload (`dotnet workload install maui-windows`). Running the published desktop app also requires the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) (already present on Windows 11).
 - Optional for containers: WSL 2.9.3 or newer with `wslc`, or Docker Desktop with Linux containers enabled (see [Containers](#containers)).
 
-In-app playback streams video only to the player inside MovieListing (the web host serves it over its loopback address, and the desktop app answers it in-process). The web app listens only on `http://127.0.0.1:5187` and has no accounts or network sharing.
+In-app playback streams video only to the player inside MovieListing (the server and tray hosts serve it over loopback, and the desktop app answers it in-process). The web and tray hosts listen only on `http://127.0.0.1:5187` and have no accounts or network sharing.
 
 ## Run
 
@@ -56,6 +56,22 @@ On first launch:
 2. Paste your OMDb API key and select **Test key**, then **Save key**.
 3. Return to **All films** or open your library from the left sidebar and select **Scan & fetch info**.
 
+### System tray app (Windows)
+
+```powershell
+dotnet run --project src\MovieListing.Tray
+```
+
+`MovieListing.Tray` runs without a console window and places a MovieListing icon in the notification area. It hosts the same Blazor UI in-process on `http://127.0.0.1:5187` and opens it in the default browser. It does not register a Windows service, scheduled task, Startup entry or registry Run key.
+
+- Left-click the tray icon or choose **Open MovieListing** to open the browser again. Closing the browser leaves the tray app running.
+- **Open app data folder** opens `%LOCALAPPDATA%\MovieListing`; **Exit** stops the local web host, releases the port and removes the icon.
+- Launching `MovieListing.Tray.exe` again while it is running opens the browser to the existing instance and exits instead of starting a second host.
+- The tray host shares `catalog.db`, `settings.json` and `secret.key` with the web and desktop hosts. Avoid running a scan or fetch in more than one host at the same time.
+- Logs are written to `%LOCALAPPDATA%\MovieListing\logs\tray-YYYYMMDD.log`.
+- It listens on loopback only. If `Urls` in `appsettings.json` (or `--urls`) is not a loopback address, startup stops with an error rather than exposing the app to the network. If port 5187 is already in use, close the other program or change `Urls`, for example `dotnet run --project src\MovieListing.Tray -- --urls http://127.0.0.1:5188`.
+- The same `MovieListing__DefaultLibraryPath`, `MovieListing__AppDataDirectory` and `MovieListing__OmdbBaseUrl` environment overrides work as for the desktop app.
+
 ### Desktop app
 
 ```powershell
@@ -68,7 +84,7 @@ By default it shares `catalog.db`, `settings.json` and `secret.key` in `%LOCALAP
 
 ## Containers
 
-The web host can run as a Linux container using **WSL Containers (`wslc`)** or Docker while continuing to use the same Windows app-data and film folders. Stop the Windows app (web or desktop) before starting the container, because only one host should write `catalog.db` at a time.
+The web host can run as a Linux container using **WSL Containers (`wslc`)** or Docker while continuing to use the same Windows app-data and film folders. Stop the Windows app (web, tray or desktop) before starting the container, because only one host should write `catalog.db` at a time.
 
 - `%LOCALAPPDATA%\MovieListing` is mounted at `/data` (`catalog.db`, `settings.json`, `secret.key`).
 - `D:\Films` is mounted at `/films` (your film folders, NFOs, posters and `.movievault`).
@@ -156,6 +172,7 @@ Container limits:
 Pushing a version tag (for example `v1.0.0`) runs the `Release` GitHub Actions workflow, which tests the solution, publishes self-contained `win-x64` builds for both the web and desktop apps, uploads them as workflow artifacts, and attaches these zips to a GitHub Release:
 
 - `MovieListing.Server-win-x64.zip` — extract and run `MovieListing.Server.exe`, then open <http://127.0.0.1:5187>.
+- `MovieListing.Tray-win-x64.zip` — extract and run `MovieListing.Tray.exe`. It opens the catalog in your default browser and stays in the notification area; no .NET install or WebView2 Runtime is needed.
 - `MovieListing.Desktop-win-x64.zip` — extract and run `MovieListing.Desktop.exe`. No .NET install is needed; the [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) is required. These builds are unsigned, so Windows SmartScreen may ask for confirmation on first launch.
 
 ```powershell
@@ -221,18 +238,20 @@ src/
   MovieListing.Core/            Domain models, parser, matcher-independent contracts, UI-agnostic interfaces
   MovieListing.Infrastructure/  SQLite/EF Core, scanner, OMDb/TMDB/films.lk clients, NFO writer/reader, file ownership, job runner
   MovieListing.UI/              Razor Class Library: pages, shared components, styles, local fonts
-  MovieListing.Server/          Blazor Web App host, poster and video endpoints, local settings
+  MovieListing.WebHost/         Shared Blazor Server setup, App.razor, poster and video endpoints
+  MovieListing.Server/          Standalone Blazor Web App entry point and local settings
+  MovieListing.Tray/            Windows notification-area host with the web host running in-process
   MovieListing.Desktop/         .NET MAUI Blazor Hybrid Windows desktop host
 tests/
-  MovieListing.Tests/           Parser, matcher, NFO, file ownership, path mapping and metadata pipeline tests
+  MovieListing.Tests/           Parser, matcher, NFO, file ownership, path mapping, loopback URL and metadata pipeline tests
 Dockerfile                      Linux container image for MovieListing.Server
 docker-compose.yml              Docker Desktop setup that reuses the Windows app-data and film folders
 run-wslc.ps1                    Builds and runs the same image with WSL Containers (wslc)
 ```
 
-The UI and core services are kept separate from the hosts so both the web app and the .NET MAUI Blazor Hybrid Windows app reference `MovieListing.UI` and register the same services. Host-specific pieces are abstracted:
+The UI and core services are kept separate from the hosts. `MovieListing.WebHost` holds the Blazor Server setup shared by the standalone web app and the tray app; the .NET MAUI Blazor Hybrid app references `MovieListing.UI` directly. All hosts register the same services. Host-specific pieces are abstracted:
 
-- `IPosterUrlProvider` — the web host streams `/posters/{id}`; the desktop host answers private `https://posters.movielisting.invalid/...` URLs in-process through `BlazorWebView.WebResourceRequested`.
+- `IPosterUrlProvider` — the shared web host (server and tray) streams `/posters/{id}`; the desktop host answers private `https://posters.movielisting.invalid/...` URLs in-process through `BlazorWebView.WebResourceRequested`.
 - `IFileSystemService` — folder browsing and opening folders or playing a video in the default player (hidden automatically on headless hosts such as the Docker container).
 - `LibraryViewState` — scoped per browser circuit in the web host; singleton in the desktop host.
 - `ISettingsService` / `MovieListingOptions` — app data paths and canonical-to-local path mappings can be redirected by any host.

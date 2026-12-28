@@ -21,6 +21,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\MovieListing.Core\MovieListing.Core.csproj" />
     <ProjectReference Include="..\..\src\MovieListing.Infrastructure\MovieListing.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\src\MovieListing.WebHost\MovieListing.WebHost.csproj" />
   </ItemGroup>
 
 </Project>

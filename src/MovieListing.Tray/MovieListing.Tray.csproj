@@ -1,0 +1,80 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>MovieListing.Tray</RootNamespace>
+    <AssemblyName>MovieListing.Tray</AssemblyName>
+    <ApplicationIcon>Resources\MovieListing.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <BlazorDisableThrowNavigationException>true</BlazorDisableThrowNavigationException>
+    <!-- The Razor components live in MovieListing.WebHost; the tray entry project still needs the Blazor framework static assets. -->
+    <RequiresAspNetWebAssets>true</RequiresAspNetWebAssets>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Resources\MovieListing.ico" LogicalName="MovieListing.Tray.Resources.MovieListing.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MovieListing.WebHost\MovieListing.WebHost.csproj" />
+  </ItemGroup>
+
+  <!--
+    The Blazor framework assets package only adds _framework/blazor.web.js when OutputType is Exe.
+    A tray app must be WinExe to avoid a console window, so add the same static web assets here.
+  -->
+  <PropertyGroup>
+    <ResolveStaticWebAssetsInputsDependsOn>
+      $(ResolveStaticWebAssetsInputsDependsOn);
+      _AddBlazorFrameworkStaticWebAssetsForWinExe
+    </ResolveStaticWebAssetsInputsDependsOn>
+  </PropertyGroup>
+
+  <Target Name="_AddBlazorFrameworkStaticWebAssetsForWinExe"
+          Condition="'$(OutputType)' == 'WinExe' AND '$(UsingMicrosoftNETSdkWeb)' == 'true'">
+    <ItemGroup>
+      <_TrayFrameworkStaticWebAssetCandidate Include="$(BlazorFrameworkStaticWebAssetRoot)\blazor.web.js">
+        <RelativePath>_framework/blazor.web.js</RelativePath>
+      </_TrayFrameworkStaticWebAssetCandidate>
+      <_TrayFrameworkStaticWebAssetCandidate Include="$(BlazorFrameworkStaticWebAssetRoot)\blazor.server.js">
+        <RelativePath>_framework/blazor.server.js</RelativePath>
+      </_TrayFrameworkStaticWebAssetCandidate>
+      <_TrayMissingFrameworkStaticWebAssetCandidate
+        Include="@(_TrayFrameworkStaticWebAssetCandidate)"
+        Condition="!EXISTS('%(Identity)')" />
+      <_TrayFrameworkStaticWebAssetCandidate Remove="@(_TrayMissingFrameworkStaticWebAssetCandidate)" />
+    </ItemGroup>
+
+    <DefineStaticWebAssets
+      Condition="'@(_TrayFrameworkStaticWebAssetCandidate->Count())' != '0'"
+      CandidateAssets="@(_TrayFrameworkStaticWebAssetCandidate)"
+      ContentRoot="$(BlazorFrameworkStaticWebAssetRoot)"
+      SourceId="$(PackageId)"
+      SourceType="Discovered"
+      AssetKind="All"
+      AssetMode="CurrentProject"
+      AssetRole="Primary"
+      FingerprintCandidates="true"
+      BasePath="$(StaticWebAssetBasePath)">
+      <Output TaskParameter="Assets" ItemName="_TrayFrameworkStaticWebAsset" />
+    </DefineStaticWebAssets>
+
+    <DefineStaticWebAssetEndpoints
+      Condition="'@(_TrayFrameworkStaticWebAsset)' != ''"
+      CandidateAssets="@(_TrayFrameworkStaticWebAsset)"
+      ExistingEndpoints=""
+      ContentTypeMappings="@(StaticWebAssetContentTypeMapping)">
+      <Output TaskParameter="Endpoints" ItemName="_TrayFrameworkStaticAssetEndpoint" />
+    </DefineStaticWebAssetEndpoints>
+
+    <ItemGroup>
+      <StaticWebAsset Include="@(_TrayFrameworkStaticWebAsset)" />
+      <StaticWebAssetEndpoint Include="@(_TrayFrameworkStaticAssetEndpoint)" />
+    </ItemGroup>
+  </Target>
+
+</Project>

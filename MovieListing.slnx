@@ -3,7 +3,9 @@
     <Project Path="src/MovieListing.Core/MovieListing.Core.csproj" />
     <Project Path="src/MovieListing.Infrastructure/MovieListing.Infrastructure.csproj" />
     <Project Path="src/MovieListing.UI/MovieListing.UI.csproj" />
+    <Project Path="src/MovieListing.WebHost/MovieListing.WebHost.csproj" />
     <Project Path="src/MovieListing.Server/MovieListing.Server.csproj" />
+    <Project Path="src/MovieListing.Tray/MovieListing.Tray.csproj" />
     <Project Path="src/MovieListing.Desktop/MovieListing.Desktop.csproj" />
   </Folder>
   <Folder Name="/tests/">

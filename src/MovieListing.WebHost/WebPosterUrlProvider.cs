@@ -1,9 +1,9 @@
 using MovieListing.Core.Services;
 
-namespace MovieListing.Server;
+namespace MovieListing.WebHost;
 
 /// <summary>Web host poster URLs point at the local poster endpoint with a version stamp for cache busting.</summary>
-public sealed class ServerPosterUrlProvider : IPosterUrlProvider
+public sealed class WebPosterUrlProvider : IPosterUrlProvider
 {
     public string GetPosterUrl(Guid movieId, string posterFileName, DateTime? version)
     {
